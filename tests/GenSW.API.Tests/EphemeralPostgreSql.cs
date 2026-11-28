@@ -35,8 +35,24 @@ internal sealed class EphemeralPostgreSql : IAsyncDisposable
     public Task RestoreAsync(string source) => RunAsync("pg_restore",
         ["-h", "127.0.0.1", "-p", Port.ToString(), "-U", UserName, "--clean", "--if-exists", "-d", DatabaseName, source], TimeSpan.FromSeconds(30));
 
-    public static async Task<EphemeralPostgreSql> StartAsync(int? initialPort = null)
+    internal async Task RequirePasswordForProvisionedRolesAsync()
     {
+        // This fixture is loopback-only. Keep the bootstrap identities usable, and
+        // force the managed runtime, migrator and fence roles to authenticate with SCRAM.
+        var path = Path.Combine(dataDirectory, "pg_hba.conf");
+        var original = await File.ReadAllTextAsync(path);
+        await File.WriteAllTextAsync(path, """
+            host all gensw_test,gensw_582_catalog_runtime,gensw_582_provisioner 127.0.0.1/32 trust
+            host all all 127.0.0.1/32 scram-sha-256
+            """ + "\n" + original);
+        await RunAsync("pg_ctl", ["-D", dataDirectory, "reload"], TimeSpan.FromSeconds(30));
+    }
+
+    public static async Task<EphemeralPostgreSql> StartAsync(int? initialPort = null, string? clusterName = null)
+    {
+        if (clusterName is not null && !clusterName.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            throw new ArgumentException("Invalid synthetic cluster name.", nameof(clusterName));
+        var clusterOption = clusterName is null ? "" : $" -c cluster_name={clusterName}";
         var binDirectory = FindPostgreSqlBinDirectory();
 
         if (binDirectory is null)
@@ -75,7 +91,7 @@ internal sealed class EphemeralPostgreSql : IAsyncDisposable
                 {
                     await instance.RunAsync("pg_ctl",
                         ["-D", instance.dataDirectory, "-l", logPath,
-                         "-o", $"-p {instance.Port} -h 127.0.0.1 -F", "-w", "start"],
+                         "-o", $"-p {instance.Port} -h 127.0.0.1 -F{clusterOption}", "-w", "start"],
                         TimeSpan.FromMinutes(1), redirectOutput: false);
                     break;
                 }

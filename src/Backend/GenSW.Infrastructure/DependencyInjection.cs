@@ -24,6 +24,7 @@ using GenSW.Infrastructure.Animals.ProducaoOvos;
 using GenSW.Application.Animals.ProducaoOvos;
 using GenSW.Infrastructure.Authentication;
 using GenSW.Infrastructure.Persistence;
+using Microsoft.AspNetCore.DataProtection;
 using GenSW.Infrastructure.People;
 using GenSW.Infrastructure.Species;
 using GenSW.Infrastructure.Breeds;
@@ -45,10 +46,11 @@ public static class DependencyInjection
         services.AddIdentityPersistence(configuration);
         services.AddScoped<CatalogBindings>();
         services.AddScoped<CatalogCredentialRevocation>();
+        services.AddScoped<CatalogPasswordResets>();
         services.AddScoped<AccountScope>();
         services.AddScoped<IErpAccountScope>(provider => provider.GetRequiredService<AccountScope>());
         services.AddScoped<IAccountDestinationVerifier, PostgreSqlAccountDestination>();
-        services.AddSingleton(new AccountResources(configuration));
+        services.AddSingleton(provider => new AccountResources(configuration, provider.GetRequiredService<IDataProtectionProvider>()));
         services.AddSingleton<AccountRevocations>();
         services.AddScoped<AccountLifecycle>();
         services.AddScoped<GenSWDbContext>(provider =>

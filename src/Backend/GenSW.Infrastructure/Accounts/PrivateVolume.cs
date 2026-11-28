@@ -29,14 +29,7 @@ public static class PrivateVolume
 
     public static FileStream Hold(string root, Guid expected, FileShare share)
     {
-        for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
-        {
-            if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0 ||
-                directory.Name.Equals("wwwroot", StringComparison.OrdinalIgnoreCase) ||
-                directory.Name.Equals(".gensw", StringComparison.OrdinalIgnoreCase) ||
-                File.Exists(Path.Combine(directory.FullName, ".git")) || Directory.Exists(Path.Combine(directory.FullName, ".git")))
-                throw new AccountUnavailableException();
-        }
+        VerifyDirectory(root);
 
         var marker = Path.Combine(root, MarkerName);
         if ((File.GetAttributes(marker) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
@@ -56,6 +49,18 @@ public static class PrivateVolume
         {
             file.Dispose();
             throw;
+        }
+    }
+
+    internal static void VerifyDirectory(string root)
+    {
+        for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
+        {
+            if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                directory.Name.Equals("wwwroot", StringComparison.OrdinalIgnoreCase) ||
+                directory.Name.Equals(".gensw", StringComparison.OrdinalIgnoreCase) ||
+                File.Exists(Path.Combine(directory.FullName, ".git")) || Directory.Exists(Path.Combine(directory.FullName, ".git")))
+                throw new AccountUnavailableException();
         }
     }
 }

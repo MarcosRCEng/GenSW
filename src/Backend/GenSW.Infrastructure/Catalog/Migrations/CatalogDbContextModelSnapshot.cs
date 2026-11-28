@@ -140,6 +140,93 @@ namespace GenSW.Infrastructure.Catalog.Migrations
                         });
                 });
 
+            modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogEnrollment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("BindingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CodeConsumedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("CodeDigest")
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTimeOffset>("CodeExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CodeIssuedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("NormalizedEmail")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("PasswordHash")
+                        .HasColumnType("text");
+
+                    b.Property<int>("ProvisioningAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ProvisioningStage")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Resends")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("RetryAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId")
+                        .IsUnique();
+
+                    b.HasIndex("BindingId");
+
+                    b.HasIndex("RetryAtUtc")
+                        .HasFilter("\"RetryAtUtc\" IS NOT NULL");
+
+                    b.HasIndex("NormalizedEmail", "CreatedAtUtc");
+
+                    b.HasIndex("NormalizedEmail", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("CatalogEnrollments", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_CatalogEnrollments_Digest", "length(\"CodeDigest\") = 32");
+
+                            t.HasCheckConstraint("CK_CatalogEnrollments_Reservation", "(\"AccountId\" IS NULL AND \"BindingId\" IS NULL)\nOR (\"AccountId\" IS NOT NULL AND \"BindingId\" IS NOT NULL\n    AND \"CodeConsumedAtUtc\" IS NOT NULL AND \"CodeDigest\" IS NULL AND \"PasswordHash\" IS NULL)");
+                        });
+                });
+
             modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogInitialOperator", b =>
                 {
                     b.Property<int>("Id")
@@ -158,6 +245,60 @@ namespace GenSW.Infrastructure.Catalog.Migrations
                     b.ToTable("CatalogInitialOperator", null, t =>
                         {
                             t.HasCheckConstraint("CK_CatalogInitialOperator_Singleton", "\"Id\" = 1");
+                        });
+                });
+
+            modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogPasswordResetGrant", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ConsumedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ConsumedBySubjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Digest")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("IssuedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("IssuedBySubjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ReplacedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("SubjectId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConsumedBySubjectId");
+
+                    b.HasIndex("IssuedBySubjectId");
+
+                    b.HasIndex("SubjectId")
+                        .IsUnique()
+                        .HasFilter("\"ReplacedAtUtc\" IS NULL AND \"ConsumedAtUtc\" IS NULL");
+
+                    b.HasIndex("AccountId", "SubjectId");
+
+                    b.ToTable("CatalogPasswordResetGrants", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_CatalogPasswordResetGrants_Digest", "length(\"Digest\") = 32");
+
+                            t.HasCheckConstraint("CK_CatalogPasswordResetGrants_Expiry", "\"ExpiresAtUtc\" > \"IssuedAtUtc\"");
                         });
                 });
 
@@ -464,11 +605,45 @@ namespace GenSW.Infrastructure.Catalog.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogEnrollment", b =>
+                {
+                    b.HasOne("GenSW.Infrastructure.Catalog.CatalogAccount", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("GenSW.Infrastructure.Catalog.CatalogBinding", null)
+                        .WithMany()
+                        .HasForeignKey("BindingId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogInitialOperator", b =>
                 {
                     b.HasOne("GenSW.Infrastructure.Catalog.CatalogUser", null)
                         .WithMany()
                         .HasForeignKey("SubjectId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogPasswordResetGrant", b =>
+                {
+                    b.HasOne("GenSW.Infrastructure.Catalog.CatalogUser", null)
+                        .WithMany()
+                        .HasForeignKey("ConsumedBySubjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("GenSW.Infrastructure.Catalog.CatalogUser", null)
+                        .WithMany()
+                        .HasForeignKey("IssuedBySubjectId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("GenSW.Infrastructure.Catalog.CatalogAccount", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId", "SubjectId")
+                        .HasPrincipalKey("Id", "SubjectId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

@@ -12,10 +12,13 @@ public sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options)
     public DbSet<CatalogSession> Sessions => Set<CatalogSession>();
     public DbSet<CatalogRefreshToken> RefreshTokens => Set<CatalogRefreshToken>();
     public DbSet<CatalogInitialOperator> InitialOperators => Set<CatalogInitialOperator>();
+    public DbSet<CatalogEnrollment> Enrollments => Set<CatalogEnrollment>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+        builder.ApplyConfiguration(new CatalogEnrollmentConfiguration());
+        builder.ApplyConfiguration(new CatalogPasswordResetGrantConfiguration());
         builder.Entity<CatalogUser>().ToTable("CatalogUsers").Property(user => user.DisplayName).HasMaxLength(200);
         builder.Entity<CatalogUser>().Property(user => user.NormalizedUserName).IsRequired();
         builder.Entity<IdentityRole<Guid>>().ToTable("CatalogRoles");
@@ -65,7 +68,7 @@ public sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options)
                     "BindingRevision" IS NOT NULL AND "AccessGeneration" IS NOT NULL AND "AccessGeneration" > 0)
                 OR ("Audience" = 2 AND "AccountId" IS NULL AND "BindingId" IS NULL AND
                     "BindingRevision" IS NULL AND "AccessGeneration" IS NULL)
-                """));
+                """.ReplaceLineEndings("\n")));
             session.HasOne<CatalogUser>().WithMany().HasForeignKey(row => row.SubjectId).OnDelete(DeleteBehavior.Restrict);
             session.HasOne<CatalogAccount>().WithMany()
                 .HasForeignKey(row => new { row.AccountId, row.SubjectId })

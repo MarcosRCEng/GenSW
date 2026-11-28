@@ -27,6 +27,8 @@ Para atualizar um destino marcado e já publicado, o host de manutenção usa `E
 
 ## Integração da #582 e ensaio da #583
 
+A configuração da autoinscrição e a operação das reservas estão no [runbook da #582](account-enrollment.md).
+
 | Operação | Interface |
 | --- | --- |
 | Ativar após confirmação por código e provisionamento | Reserve conta e destino no catálogo como pendentes. Depois de verificar exclusividade, esquema, identidade, volume e ator, prepare o marcador para a geração de publicação e chame `AccountLifecycle.ActivateAsync` com conta, vínculo, revisão e geração. Na reativação, prepare uma geração seguinte e emita sessões novas. |
