@@ -12,6 +12,7 @@ import { AuthenticatedHomePage } from '../features/auth/pages/AuthenticatedHomeP
 import { AnimalFormPage } from '../features/animals/pages/AnimalFormPage'
 import { AnimalsListPage } from '../features/animals/pages/AnimalsListPage'
 import { LoginPage } from '../features/auth/pages/LoginPage'
+import { EnrollmentPage } from '../features/auth/pages/EnrollmentPage'
 import { useAuth } from '../features/auth/hooks/useAuth'
 import { BreedFormPage } from '../features/breeds/pages/BreedFormPage'
 import { BreedsListPage } from '../features/breeds/pages/BreedsListPage'
@@ -85,6 +86,7 @@ export function AppRoutes({ readNavigationState }: { readNavigationState?: (stat
     <Routes location={readNavigationState ? { ...location, state: readNavigationState(location.state) } : undefined}>
       <Route element={<AnonymousRoute />}>
         <Route element={<LoginPage />} path="/login" />
+        <Route element={<EnrollmentPage />} path="/cadastro" />
       </Route>
       <Route element={<ProtectedRoute />}>
         <Route element={<AuthenticatedHomePage />} path="/" />

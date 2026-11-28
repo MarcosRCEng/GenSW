@@ -30,6 +30,8 @@ import { AppRoutes } from './AppRoutes'
 
 vi.mock('../shared/http/httpClient', () => ({ httpRequest: vi.fn() }))
 
+vi.mock('../features/auth/services/enrollmentService', () => ({ getEnrollmentAvailability: () => Promise.resolve(false) }))
+
 vi.mock('../features/auth/services/authService', () => ({
   bootstrapSession: vi.fn(),
   login: vi.fn(),

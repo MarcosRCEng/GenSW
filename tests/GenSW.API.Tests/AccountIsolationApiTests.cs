@@ -20,7 +20,7 @@ using Xunit;
 
 namespace GenSW.API.Tests;
 
-public sealed class AccountIsolationApiTests
+public sealed partial class AccountIsolationApiTests
 {
     private static readonly Guid AnimalId = Guid.Parse("00000000-0000-4000-8000-000000000581");
     private static readonly Guid OtherAnimalId = Guid.Parse("00000000-0000-4000-8000-000000000582");
@@ -252,9 +252,10 @@ public sealed class AccountIsolationApiTests
         return new Session(result.AccessToken, result.SessionId, cookie);
     }
 
-    private static Task<HttpResponseMessage> LoginResponseAsync(HttpClient client, string login, bool platform = false) =>
+    private static Task<HttpResponseMessage> LoginResponseAsync(HttpClient client, string login, bool platform = false,
+        string password = AuthWebApplicationFactory.ValidPassword) =>
         SendAsync(client, HttpMethod.Post, platform ? "/api/v1/platform/auth/login" : "/api/v1/auth/login",
-            content: JsonContent.Create(new { userName = login, password = AuthWebApplicationFactory.ValidPassword }));
+            content: JsonContent.Create(new { userName = login, password }));
 
     private static Task<HttpResponseMessage> RefreshAsync(HttpClient client, Session session) =>
         SendAsync(client, HttpMethod.Post, "/api/v1/auth/refresh", session: session);
@@ -351,16 +352,20 @@ public sealed class AccountIsolationApiTests
                    set_config('gensw.revision', '1', false), set_config('gensw.generation', '2', false)
             """, ("binding", a.Binding.ToString("D")));
 
-    private static async Task VerifyEmptyAsync(DbContext context, string expectedName)
+    private static async Task VerifyEmptyAsync(DbContext context, string expectedName, string? approvedSql = null)
     {
         await context.Database.OpenConnectionAsync();
         var connection = (NpgsqlConnection)context.Database.GetDbConnection();
         Assert.Equal(expectedName, await ScalarAsync(connection, "SELECT current_database()"));
         Assert.Empty(await context.Database.GetAppliedMigrationsAsync());
-        Assert.NotEmpty(context.GetService<IMigrator>().GenerateScript());
+        var script = context.GetService<IMigrator>().GenerateScript(options: MigrationsSqlGenerationOptions.Idempotent);
+        Assert.NotEmpty(script);
+        if (approvedSql is not null)
+            Assert.Equal(approvedSql, ErpSchemaMaintenance.Fingerprint(script));
     }
 
-    private static async Task ProvisionAsync(EphemeralPostgreSql server, SyntheticAccount a, SyntheticAccount b)
+    private static async Task ProvisionAsync(EphemeralPostgreSql server, SyntheticAccount a, SyntheticAccount b,
+        string? approvedCatalogSql = null, string? approvedErpSql = null)
     {
         await using var setup = new NpgsqlConnection(Connection(server, "postgres"));
         await setup.OpenAsync();
@@ -371,7 +376,7 @@ public sealed class AccountIsolationApiTests
         await ExecuteAsync(setup, $"CREATE DATABASE {CatalogName}");
         await ExecuteAsync(setup, $"REVOKE ALL ON DATABASE {CatalogName} FROM PUBLIC; GRANT CONNECT ON DATABASE {CatalogName} TO gensw_581_catalog_app");
         await using var catalog = Catalog(Connection(server, CatalogName));
-        await VerifyEmptyAsync(catalog, CatalogName);
+        await VerifyEmptyAsync(catalog, CatalogName, approvedCatalogSql);
         await catalog.Database.MigrateAsync();
         var catConnection = (NpgsqlConnection)catalog.Database.GetDbConnection();
         await ExecuteAsync(catConnection, """
@@ -399,7 +404,7 @@ public sealed class AccountIsolationApiTests
                 GRANT CONNECT ON DATABASE {account.DbName} TO {account.RuntimeRole}, {account.MaintenanceRole};
                 """);
             await using var db = Erp(Connection(server, account.DbName));
-            await VerifyEmptyAsync(db, account.DbName);
+            await VerifyEmptyAsync(db, account.DbName, approvedErpSql);
             await db.GetService<IMigrator>().MigrateAsync(account == a ? db.Database.GetMigrations().ToArray()[^2] : null);
             var migration = (await db.Database.GetAppliedMigrationsAsync()).Last();
 

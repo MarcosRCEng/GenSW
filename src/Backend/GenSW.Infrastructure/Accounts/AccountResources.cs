@@ -1,31 +1,36 @@
 using System.Globalization;
 using GenSW.Application.Accounts;
 using GenSW.Infrastructure.Catalog;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 
 namespace GenSW.Infrastructure.Accounts;
 
-public sealed class AccountResources(IConfiguration configuration)
+public sealed class AccountResources(IConfiguration configuration, IDataProtectionProvider protection)
 {
+    internal ProvisionedAccountResources Provisioned { get; } = new(configuration, protection);
+
     internal string RuntimeConnection(CatalogBinding binding) =>
-        Connection("AccountRuntime", binding.DatabaseSecretRef, binding.DatabaseName);
+        Connection("AccountRuntime", binding.DatabaseSecretRef, binding.DatabaseName, ProvisionedRole.Runtime);
 
     internal string MaintenanceConnection(CatalogBinding binding) =>
-        Connection("AccountMaintenance", binding.MaintenanceSecretRef, binding.DatabaseName);
+        Connection("AccountMaintenance", binding.MaintenanceSecretRef, binding.DatabaseName, ProvisionedRole.Fence);
 
     internal string Volume(CatalogBinding binding) =>
-        PrivateVolume.CanonicalPath(configuration[$"AccountVolumes:{binding.VolumeRef}"]);
+        PrivateVolume.CanonicalPath(ConfiguredVolume(binding.VolumeRef));
 
-    internal string? ConfiguredVolume(string reference) => configuration[$"AccountVolumes:{reference}"];
+    internal string? ConfiguredVolume(string reference) => ProvisionedAccountResources.IsManaged(reference)
+        ? Provisioned.Volume(reference) : configuration[$"AccountVolumes:{reference}"];
 
-    private string Connection(string section, string reference, string databaseName)
+    private string Connection(string section, string reference, string databaseName, ProvisionedRole role)
     {
         if (string.IsNullOrWhiteSpace(reference) || string.IsNullOrWhiteSpace(databaseName))
             throw new AccountUnavailableException();
 
-        var value = configuration[$"{section}:{reference}"];
+        var value = ProvisionedAccountResources.IsManaged(reference)
+            ? Provisioned.Connection(reference, databaseName, role) : configuration[$"{section}:{reference}"];
         if (string.IsNullOrWhiteSpace(value))
             throw new AccountUnavailableException();
 

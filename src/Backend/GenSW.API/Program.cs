@@ -1,9 +1,12 @@
 using System.Net;
 using System.Threading.RateLimiting;
 using GenSW.API.Authentication;
+using GenSW.API.Controllers;
 using GenSW.API.Deployment;
 using GenSW.Application;
 using GenSW.Infrastructure;
+using GenSW.Infrastructure.Accounts;
+using GenSW.Infrastructure.Enrollment;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
@@ -38,6 +41,14 @@ if (loginPermitLimit <= 0 || loginWindowSeconds <= 0)
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddSingleton<EnrollmentDelivery>();
+if (builder.Configuration.GetValue<bool>("Enrollment:Enabled"))
+{
+    builder.Services.AddSingleton<EnrollmentCode>();
+    builder.Services.AddScoped<EnrollmentService>();
+    builder.Services.AddScoped<AccountProvisioner>();
+    builder.Services.AddHostedService<EnrollmentWorker>();
+}
 var protection = builder.Services.AddDataProtection().SetApplicationName("GenSW");
 var keyRing = builder.Configuration["DataProtection:KeyRingDirectory"];
 if (builder.Environment.IsEnvironment("Testing") && string.IsNullOrWhiteSpace(keyRing))
@@ -95,6 +106,16 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0,
                 QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
                 AutoReplenishment = true
+            }));
+    options.AddPolicy(EnrollmentController.RatePolicy, httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 30,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
             }));
 });
 
