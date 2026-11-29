@@ -1,0 +1,21 @@
+[Unit]
+Description=GenSW account backup
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=gensw-backup
+Group=gensw-backup
+StateDirectory=gensw-account-backup
+StateDirectoryMode=0700
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+ExecStart=/usr/bin/python3 /opt/gensw-backup/scheduler.py run --state-dir %S/gensw-account-backup --capture-script /opt/gensw-backup/backup.py --config /etc/gensw-backup/config.json
+TimeoutStartSec=2h
+Restart=on-failure
+RestartSec=1min
