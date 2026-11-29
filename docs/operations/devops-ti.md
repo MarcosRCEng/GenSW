@@ -67,7 +67,7 @@ Use `sudo systemctl start gensw-ensaio-576.service` e `sudo systemctl stop gensw
 
 Consulte `journalctl -u gensw-ensaio-576.service -b` para eventos do ciclo de vida. Para detalhes dos contêineres, use `sh "$stack" compose "$conf" ps` e `sh "$stack" compose "$conf" logs --tail 100 db api web`. Os logs têm rotação por contêiner. Use `curl -fsS http://127.0.0.1:3086/api/v1/ready` para conferir a prontidão atual. Evite exibir a configuração resolvida do Compose ou o ambiente dos processos, que podem conter segredos.
 
-A parada do Compose ocorre na ordem web, API e PostgreSQL. A API recebe tempo para finalizar trabalhos. O mecanismo existente de recuperação de otimização conserva o recibo e registra como interrompidas as execuções pendentes cujo prazo expirou. Os binds e as imagens de contêiner permanecem disponíveis para retomada. Reinicie o servidor inteiro somente em uma janela coordenada com o Redmine e as rotinas de backup. Pare a unidade GenSW antes de uma manutenção do Docker que exija manter o daemon desligado. A #578 trata os agendamentos e a recuperação dos backups.
+A parada do Compose ocorre na ordem web, API e PostgreSQL. A API recebe tempo para finalizar trabalhos. O mecanismo existente de recuperação de otimização conserva o recibo e registra como interrompidas as execuções pendentes cujo prazo expirou. Os binds e as imagens de contêiner permanecem disponíveis para retomada. Reinicie o servidor inteiro somente em uma janela coordenada com o Redmine e as rotinas de backup. Pare a unidade GenSW antes de uma manutenção do Docker que exija manter o daemon desligado. [Backup e recuperação por conta da #578](devops-ti-account-backup.md)
 
 ## Atualizar ou reverter
 
