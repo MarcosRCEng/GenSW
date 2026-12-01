@@ -1,0 +1,19 @@
+name: gensw-ensaio-585
+
+services:
+  db:
+    command: [postgres, -c, cluster_name=gensw_585_synthetic]
+    environment:
+      POSTGRES_DB: gensw_585_catalog_synthetic
+      POSTGRES_USER: gensw_585_migrator
+    volumes:
+      - postgres_data:/var/lib/postgresql
+  api:
+    volumes:
+      - api_images:/var/lib/gensw/images
+      - api_keys:/home/app/.aspnet/DataProtection-Keys
+
+volumes:
+  postgres_data:
+  api_images:
+  api_keys:

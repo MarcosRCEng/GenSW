@@ -2,18 +2,21 @@
 
 A #577 usa o pacote de implantação da #576 com PostgreSQL, contas e imagens sintéticos. O desenho segue o runbook do Raspberry do IncubControl-IoT-Hub, com o Tailscale Serve terminando HTTPS, Nginx local servindo a SPA na raiz e API em `/api/v1` na mesma origem. O GenSW continua responsável pela sessão e pelas permissões da aplicação. [Operação do GenSW no DEVOPS-TI](devops-ti.md) · [Runbook do Raspberry](https://github.com/MarcosRCEng/IncubControl-IoT-Hub/blob/bd4a9fd1dae319bf1d9ef65a46c74d29c298e3fb/docs/raspberry-installation.md)
 
+Na revisão com catálogo central e ERP por conta, prepare a unidade e os recursos sintéticos pelo roteiro da #585. [Ensaio com catálogo central](devops-ti.md#ensaio-com-catálogo-central-e-erp-por-conta-585)
+
 ## Conferência antes da publicação
 
 1. O responsável pelo DEVOPS-TI aprova o destino, a coexistência e o ensaio de reversão. O administrador da tailnet aprova o destino, o público e a alteração de política. Registre na #577 os responsáveis, o escopo aprovado e o resultado das verificações. Use a base sintética durante o ensaio.
-2. Confira a unidade `gensw-ensaio-576.service` instalada, habilitada e ativa. Use o procedimento da #576 se a instalação ainda precisar ser feita. Compare o SHA da revisão aprovada ao alvo de `current`, a `GENSW_RELEASE`, aos rótulos `org.opencontainers.image.revision` das imagens em uso e à revisão registrada no status da unidade. A revisão própria do ingresso deve incluir a configuração de proxies confiáveis da #577.
-3. Confira a identidade `gensw_ensaio_576`, o histórico `__EFMigrationsHistory` e as migrations exigidas pela revisão. Siga o procedimento da #576 para qualquer migration pertinente, com SQL revisado. Confirme as chaves do original e da miniatura no diretório exato montado em `Images__PrivateRoot` e repita o ensaio funcional com o recibo sintético.
+2. Confira a unidade do ensaio instalada, habilitada e ativa. Na #585 use `gensw-ensaio-585.service`. Na #576 use `gensw-ensaio-576.service`. Compare o SHA aprovado com `current`, `GENSW_RELEASE` e os rótulos `org.opencontainers.image.revision` das imagens em uso. A revisão do ingresso inclui a configuração de proxies confiáveis da #577.
+3. Confirme a identidade e o histórico `__EFMigrationsHistory` dos bancos sintéticos. Para a #585 confira catálogo e ERP, a raiz resolvida pelo vínculo e as chaves do original e da miniatura. Para a #576 confira `gensw_ensaio_576` e `Images__PrivateRoot`. Use SQL revisado para as migrations pertinentes e repita o teste funcional com o recibo sintético.
 4. Antes de instalar a revisão, compare o prefixo da nova rede Docker `proxy`, `172.30.77.0/29`, com as rotas e redes locais, Docker e tailnet. Se houver sobreposição, alinhe um prefixo livre e ajuste juntos o Compose, o Nginx e a configuração da API. A rede `frontend` da #576 pode permanecer sem uso durante a troca da revisão. Se for removê-la, use `gensw-stack compose` da revisão anterior com `down`, antes de ativar a nova revisão, mantendo os volumes e os artefatos das duas revisões.
 5. Confira que o alvo `127.0.0.1:3086` entrega prontidão HTTP 200, a SPA e a API da revisão pretendida. Inspecione as escutas IPv4 e IPv6 e a publicação Docker. O Nginx deve publicar apenas em loopback e a API e o PostgreSQL devem ficar sem publicação direta.
 
 ```sh
-systemctl is-enabled gensw-ensaio-576.service
-systemctl is-active gensw-ensaio-576.service
-systemctl show gensw-ensaio-576.service -p FragmentPath -p StatusText
+unit=gensw-ensaio-585.service
+systemctl is-enabled "$unit"
+systemctl is-active "$unit"
+systemctl show "$unit" -p FragmentPath -p Result
 curl --noproxy '*' -fsS http://127.0.0.1:3086/api/v1/ready
 ss -ltn '( sport = :443 or sport = :8443 or sport = :3086 or sport = :8080 or sport = :5432 )'
 tailscale serve status
@@ -28,7 +31,7 @@ O candidato é `https://devops-lab.tailaf9418.ts.net:8443/`, separado do Redmine
 
 O administrador revisa a união de `grants` e `acls`, inclusive curingas, intervalos de portas, grupos, autogrupos, tags, aliases, faixas IPv4/IPv6 e rotas que incluam o destino. Uma regra mais estreita só acrescenta permissões. Registre testes `accept` para o grupo GenSW e `deny` para identidades representativas sem acesso à TCP 8443, mais regressões para 443 e serviços coexistentes. Confirme que a identidade usada no teste negativo está na tailnet, mas fora do público efetivo dessa porta. [Grants aditivos e testes](https://tailscale.com/docs/features/access-control/grants/grants-explained) · [Sintaxe da política](https://tailscale.com/docs/reference/syntax/policy-file#tests)
 
-O navegador seleciona cookies por host e caminho, independentemente da porta. O responsável pela coexistência deve conferir o escopo dos cookies nos dois serviços. Com o mesmo nome DNS, um cookie do Redmine com `Path=/` pode acompanhar requisições ao GenSW. O proxy da #577 envia à API apenas `GenSW.RefreshSession`, cujo caminho é `/api/v1/auth`. Mantenha os logs sem o valor do cabeçalho `Cookie`. Se a política não isolar o par destino/porta, ou se o navegador precisar separar cookies por host, valide com o administrador uma identidade DNS Tailscale dedicada, como um nó próprio ou `svc:gensw` em um host com identidade por tag e anúncio aprovado. Revise o grant e os testes com o destino escolhido. Preserve a identidade do nó do Redmine. [Tailscale Services](https://tailscale.com/docs/features/tailscale-services) · [RFC 6265](https://www.rfc-editor.org/rfc/rfc6265#section-8.5)
+O navegador seleciona cookies por host e caminho, independentemente da porta. O responsável pela coexistência deve conferir o escopo dos cookies nos dois serviços. Com o mesmo nome DNS, um cookie do Redmine com `Path=/` pode acompanhar requisições ao GenSW. O proxy encaminha à API `GenSW.RefreshSession.v2` somente em `/api/v1/auth` e suas subrotas. Nas rotas de autenticação de plataforma, sob `/api/v1/platform/auth`, encaminha somente `GenSW.PlatformRefreshSession.v2`. Mantenha os logs sem o valor do cabeçalho `Cookie`. Se a política não isolar o par destino/porta, ou se o navegador precisar separar cookies por host, valide com o administrador uma identidade DNS Tailscale dedicada, como um nó próprio ou `svc:gensw` em um host com identidade por tag e anúncio aprovado. Revise o grant e os testes com o destino escolhido. Preserve a identidade do nó do Redmine. [Tailscale Services](https://tailscale.com/docs/features/tailscale-services) · [RFC 6265](https://www.rfc-editor.org/rfc/rfc6265#section-8.5)
 
 ## Publicação do candidato
 
@@ -53,7 +56,7 @@ curl --noproxy '*' --fail --show-error --silent --max-time 10 \
 | Cenário | Resultado esperado |
 | --- | --- |
 | Dados móveis, Wi-Fi desligado, Tailscale conectado com identidade autorizada | A URL final abre com certificado aceito, a tela de login aparece e as chamadas da SPA usam `/api/v1` na mesma origem. |
-| Login e renovação | Login e `POST /api/v1/auth/refresh` retornam 200. A renovação troca `GenSW.RefreshSession`; confira `Secure`, `HttpOnly`, `SameSite=Lax`, caminho `/api/v1/auth` e origem HTTPS, sem registrar valores de tokens. |
+| Login e renovação | Login e `POST /api/v1/auth/refresh` retornam 200. A renovação troca `GenSW.RefreshSession.v2`. Confira `Secure`, `HttpOnly`, `SameSite=Lax`, caminho `/api/v1/auth` e origem HTTPS, sem registrar valores de tokens. |
 | Rota interna | Abra a ficha sintética em `/animais/<id>` e recarregue a URL diretamente. A SPA volta à mesma ficha com a sessão renovada. |
 | Imagens privadas | Abra a ficha e inspecione miniatura e original pela interface. Ambos renderizam e retornam 200 com `Content-Type: image/png` e `Cache-Control: no-store`. Compare com o recibo do cadastro sintético. Sem sessão, os dois endpoints retornam 401. |
 | Atalho | Adicione a URL final à tela inicial pelo navegador e abra pelo ícone após fechar o navegador. Confira que a URL abre no celular e que a sessão segue as mesmas regras da navegação. Confirme com Marcos se o atalho satisfaz o uso esperado. |

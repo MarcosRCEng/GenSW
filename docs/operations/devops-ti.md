@@ -90,3 +90,42 @@ python3 deploy/devops-ti/validation/smoke.py verify --username "$TEST_USER" \
 Abra o cadastro pela SPA, confira a miniatura e o original e compare os hashes do recibo aos dois arquivos na raiz privada, pelas chaves registradas no banco. Registre somente resultados e identificadores sintéticos.
 
 Para ensaiar o atraso, use uma cópia de teste do Compose com atraso no processo do PostgreSQL, mantendo sua checagem de saúde. Observe a API e o Nginx aguardarem o banco e confira a prontidão pela origem web. No reboot autorizado, verifique a nova sessão de boot, o início do serviço antes de uma sessão de login, a prontidão e o mesmo recibo. Confira também a disponibilidade do Redmine após a janela.
+
+## Ensaio com catálogo central e ERP por conta (#585)
+
+O pacote em `deploy/devops-ti/ensaio-585` usa o Compose base com um projeto, bancos e volumes Docker próprios para dados sintéticos. O PostgreSQL 18 fica em uma rede Docker interna. A API e o banco usam portas de contêiner sem publicação direta. A SPA e a API são servidas pelo Nginx em `127.0.0.1:3086`. Antes de iniciar, confira a disponibilidade da porta e do prefixo Docker `172.30.77.0/29`. As pilhas #576 e #585 usam o mesmo par de porta e prefixo.
+
+### Preparar uma instalação nova
+
+1. Prepare um checkout privado da revisão aprovada com arquivos do código legíveis pelas identidades dos contêineres após o build. Confira o SHA e as imagens `gensw/api:<sha>` e `gensw/web:<sha>`. Carregue a imagem PostgreSQL 18 Debian aprovada no host e use seu digest no `stack.env`.
+2. Crie `/srv/apps/gensw-ensaio-585` e o subdiretório `config` com acesso restrito. Copie `ensaio-585/stack.env.example` para o diretório da aplicação como `stack.env`, informe a revisão e o digest do PostgreSQL e prepare `config/postgres-password` e `config/api.env` protegidos. Gere a senha de migração e a chave JWT com uma fonte criptográfica. A API usa uma credencial distinta para `ConnectionStrings__GenSWCatalog` conectada a `db` e ao banco sintético `gensw_585_catalog_synthetic`. Defina `DataProtection__KeyRingDirectory=/home/app/.aspnet/DataProtection-Keys` e pré-carregue um anel de chaves no volume dedicado, legível pelo UID/GID 1654.
+3. Construa a API e a web a partir da revisão aprovada, usando o SHA completo no argumento de build e na tag. Inicie somente o PostgreSQL.
+
+```sh
+revision="$(git rev-parse HEAD)"
+app=/srv/apps/gensw-ensaio-585
+pkg=deploy/devops-ti/ensaio-585
+
+docker build -f deploy/devops-ti/Dockerfile.api --build-arg "GENSW_RELEASE=$revision" -t "gensw/api:$revision" .
+docker build -f deploy/devops-ti/Dockerfile.web --build-arg "GENSW_RELEASE=$revision" -t "gensw/web:$revision" .
+sh "$pkg/compose.sh" "$app/stack.env" config --quiet
+sh "$pkg/compose.sh" "$app/stack.env" up --detach --no-build --pull never --wait db
+```
+
+4. Confirme o cluster exclusivo `gensw_585_synthetic`, o catálogo inicialmente vazio e crie um ERP sintético separado. Gere e revise o SQL idempotente dos contextos `CatalogDbContext` e `GenSWDbContext` da mesma revisão. Confira identidade, histórico e SHA-256 do SQL antes de aplicar a cada banco. Na revisão da #585, os históricos esperados têm duas migrations de catálogo até `20261128183835_AccountEnrollment` e 24 migrations de ERP até `20261128120100_AccountJobEnvelope`. Restrinja os papéis e prepare a conta e o vínculo sintéticos conforme o runbook de isolamento. [Isolamento de contas](account-isolation.md) · [Autoinscrição](account-enrollment.md)
+5. Configure as referências de runtime, manutenção e volume da conta sintética em `config/api.env`. A raiz resolvida para o vínculo deve conter o marcador e os PNGs diretamente no volume `api_images`, que o pacote monta em `/var/lib/gensw/images`. Confira o acesso da API com UID/GID 1654, a identidade do destino e as chaves dos PNGs antes de liberar o vínculo de ensaio.
+
+### Instalar e verificar a unidade
+
+No host, um administrador executa o instalador do checkout com o SHA aprovado no `stack.env`. O instalador prepara a conta dedicada, a leitura da configuração pelo grupo e a travessia de cada diretório da revisão. A unidade usa a cópia instalada do Compose e passa a ativa após a prontidão pelo Nginx.
+
+```sh
+sudo /bin/sh "$pkg/install.sh" "$revision"
+systemctl is-enabled gensw-ensaio-585.service
+systemctl is-active gensw-ensaio-585.service
+curl --noproxy '*' -fsS http://127.0.0.1:3086/api/v1/ready
+```
+
+Confira a revisão das imagens em execução, a publicação exclusiva em loopback, a API do Redmine em HTTPS/443 e a ausência de portas do banco e da API no host. Pelo túnel SSH, valide login sintético, renovação, rota interna, original e miniatura autenticados com HTTP 200 `image/png`, renderização na SPA e HTTP 401 sem sessão. Use o roteiro de imagens do ensaio com uma conta ERP sintética. Guarde somente evidências sem credenciais.
+
+A instalação inicial usa `--no-recreate` para manter os contêineres já iniciados na mesma revisão. Para trocar a revisão, programe a parada da unidade, confira os volumes e as migrations da nova versão e coordene a recriação dos contêineres que usam imagens diferentes, preservando os volumes. Ao reutilizar o catálogo, mantenha o digest do PostgreSQL. Uma troca de digest requer manutenção própria do banco e nova validação. O teste de boot frio e o ingresso privado seguem suas respectivas autorizações. [Acesso móvel privado](devops-ti-mobile.md)
