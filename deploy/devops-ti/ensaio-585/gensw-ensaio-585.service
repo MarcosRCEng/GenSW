@@ -1,0 +1,24 @@
+[Unit]
+Description=GenSW no DEVOPS-TI - ensaio sintético #585
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+RequiresMountsFor=/srv/apps/gensw-ensaio-585
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=gensw-585
+Group=gensw-585
+SupplementaryGroups=docker
+WorkingDirectory=/srv/apps/gensw-ensaio-585
+NoNewPrivileges=true
+TimeoutStartSec=210
+TimeoutStopSec=150
+ExecStartPre=/bin/sh /srv/apps/gensw-ensaio-585/current/deploy/devops-ti/ensaio-585/compose.sh /srv/apps/gensw-ensaio-585/stack.env config --quiet
+ExecStart=/bin/sh /srv/apps/gensw-ensaio-585/current/deploy/devops-ti/ensaio-585/compose.sh /srv/apps/gensw-ensaio-585/stack.env up --detach --no-build --no-recreate --pull never --wait --wait-timeout 180 db api web
+ExecStartPost=/usr/bin/curl --fail --silent --show-error --max-time 5 --output /dev/null http://127.0.0.1:3086/api/v1/ready
+ExecStop=/bin/sh /srv/apps/gensw-ensaio-585/current/deploy/devops-ti/ensaio-585/compose.sh /srv/apps/gensw-ensaio-585/stack.env stop web api db
+
+[Install]
+WantedBy=multi-user.target
