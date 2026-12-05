@@ -158,6 +158,30 @@ class PullTests(unittest.TestCase):
             with self.assertRaisesRegex(backup.Rejected, "^image_length_mismatch$"):
                 backup.capture_volume(account, root, root / "changed", evidence)
 
+    def test_current_image_size_includes_both_derivatives(self):
+        binding = "00000000-0000-0000-0000-000000000001"
+        volume = "00000000-0000-0000-0000-000000000002"
+        name = "gensw582_00000000000000000000000000000001"
+        original, thumbnail = "a" * 32 + ".png", "b" * 32 + ".png"
+        original_bytes = backup.PNG_HEADER + b"original bytes"
+        thumbnail_bytes = backup.PNG_HEADER + b"thumbnail bytes"
+        image = {"id": binding, "mime": "image/png", "original": original, "thumbnail": thumbnail,
+                 "originalBytes": len(original_bytes) + len(thumbnail_bytes)}
+        account = {"bindingId": binding, "volumeId": volume, "reference": name, "database": {"images": [image]}}
+
+        with tempfile.TemporaryDirectory() as area:
+            root = Path(area)
+            volume_path = root / name
+            volume_path.mkdir()
+            (volume_path / backup.VOLUME_MARKER).write_text(volume, encoding="utf-8")
+            (volume_path / original).write_bytes(original_bytes)
+            (volume_path / thumbnail).write_bytes(thumbnail_bytes)
+            backup.capture_volume(account, root, root / "captured")
+            self.assertEqual(image["archivedOriginalBytes"], len(original_bytes))
+            (volume_path / thumbnail).write_bytes(thumbnail_bytes + b"x")
+            with self.assertRaisesRegex(backup.Rejected, "^image_length_mismatch$"):
+                backup.capture_volume(account, root, root / "changed")
+
 
 if __name__ == "__main__":
     unittest.main()
