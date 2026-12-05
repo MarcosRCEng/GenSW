@@ -7,6 +7,15 @@ internal static class HighsNative
 {
     private const string Library = "highs";
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate void Callback(int type, nint message, nint dataOut, nint dataIn, nint state);
+
+    [DllImport(Library, EntryPoint = "Highs_setCallback", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int SetCallback(nint solver, Callback callback, nint state);
+
+    [DllImport(Library, EntryPoint = "Highs_startCallback", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int StartCallback(nint solver, int type);
+
     [DllImport(Library, EntryPoint = "Highs_version", CallingConvention = CallingConvention.Cdecl)]
     internal static extern nint Version();
 

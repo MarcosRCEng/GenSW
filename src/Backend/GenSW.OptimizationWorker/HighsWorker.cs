@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -64,7 +65,25 @@ internal static class HighsWorker
                 return new(OptimizationNativeStatus.Error, "ConfiguracaoNativaInvalida", Metadata: Metadata());
             timeLimit = effectiveLimit;
 
+            HighsNative.Callback? iterationProbe = null;
+            if (Environment.GetEnvironmentVariable("GENSW_HIGHS_ITERATION_PROBE") == "1")
+            {
+                var reported = 0;
+                iterationProbe = (_, _, _, _, _) =>
+                {
+                    if (Interlocked.Exchange(ref reported, 1) != 0) return;
+                    Console.Error.WriteLine("GenSW.HiGHS.Iteration");
+                    // Synchronize the cancellation fixture while Highs_run is on the stack.
+                    Thread.Sleep(500);
+                };
+                const int simplexInterrupt = 1;
+                if (HighsNative.SetCallback(solver, iterationProbe, nint.Zero) != 0 ||
+                    HighsNative.StartCallback(solver, simplexInterrupt) != 0)
+                    return new(OptimizationNativeStatus.Error, "ConfiguracaoNativaInvalida");
+            }
+
             var run = HighsNative.Run(solver);
+            GC.KeepAlive(iterationProbe);
             var rawStatus = HighsNative.GetModelStatus(solver);
             if (run < 0)
                 return new(OptimizationNativeStatus.Error, "FalhaExecucaoNativa", RawStatus: RawStatusName(rawStatus), Metadata: Metadata());
@@ -221,7 +240,8 @@ internal static class HighsWorker
             return null;
 
         var library = NativeLibrary.Load(location);
-        NativeLibrary.SetDllImportResolver(typeof(HighsNative).Assembly, (_, _, _) => library);
+        if (RuntimeFeature.IsDynamicCodeSupported)
+            NativeLibrary.SetDllImportResolver(typeof(HighsNative).Assembly, (_, _, _) => library);
         return (hash, platform.Runtime);
     }
 
