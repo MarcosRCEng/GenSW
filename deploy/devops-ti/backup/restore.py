@@ -71,8 +71,9 @@ def recovery_bundle(args, config, identity, scratch):
     return verified_bundle(Path(args.payload), identity, scratch, args.sha256, **options)
 
 
-def run(arguments, *, env=None, text=None):
-    result = subprocess.run(arguments, input=text, env=env, text=True, capture_output=True, check=False)
+def run(arguments, *, env=None, text=None, source=None):
+    result = subprocess.run(arguments, input=text, stdin=source, env=env, text=True,
+                            capture_output=True, check=False)
     require(result.returncode == 0, f"{Path(arguments[0]).name} failed during recovery")
     return result.stdout.strip()
 
@@ -93,8 +94,9 @@ class PostgreSQL:
                    text="SET standard_conforming_strings = on;\n" + commands + "\n")
 
     def restore_dump(self, dump, database):
-        run(["pg_restore", "--no-password", "--exit-on-error", "--single-transaction",
-             "--dbname", database, str(dump)], env=self.env)
+        with dump.open("rb") as source:
+            run(["pg_restore", "--no-password", "--exit-on-error", "--single-transaction",
+                 "--dbname", database], env=self.env, source=source)
 
 
 def release_plan(manifest, approvals, accounts):
@@ -153,7 +155,7 @@ def verify_target(pg, config, manifest, accounts):
     require(target_cluster != manifest["clusterName"] and target_cluster, "restore would target the source cluster")
     check = pg.sql(f"""
         SELECT current_setting('cluster_name') = {literal(target_cluster)}
-           AND current_setting('server_version_num')::bigint / 10000 >= {manifest['serverVersionNum'] // 10000}
+           AND current_setting('server_version_num')::integer >= {manifest['serverVersionNum']}
            AND current_setting('server_version_num')::integer >= 160000
            AND current_user = session_user
            AND (SELECT rolsuper FROM pg_roles WHERE rolname = session_user)
@@ -163,7 +165,7 @@ def verify_target(pg, config, manifest, accounts):
                            AND EXISTS (SELECT FROM aclexplode(coalesce(datacl, acldefault('d', datdba)))
                                        WHERE grantee = 0 AND privilege_type = 'CONNECT'));
     """)
-    require(check == "t", "target must be a distinct, empty and restricted PostgreSQL cluster")
+    require(check == "t", "target must be a distinct, empty, restricted and version-compatible PostgreSQL cluster")
     require(config["catalogDatabase"] != pg.admin, "catalog cannot replace the recovery admin database")
     identifier(config["catalogDatabase"])
     role_names = [role["name"] for account in accounts for role in account["roles"].values()]
