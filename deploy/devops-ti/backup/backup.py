@@ -348,7 +348,7 @@ def database_meta(account, source, pg, stage, erp_migrations):
     return result
 
 
-def capture_volume(account, volumes, stage):
+def capture_volume(account, volumes, stage, legacy_originals=None):
     source = volumes / account["reference"]
     references = account["database"]["images"] if account["database"] else []
     if not present(source):
@@ -370,7 +370,13 @@ def capture_volume(account, volumes, stage):
             require(file.is_file(), "image_derivative_missing")
             with file.open("rb") as data:
                 require(data.read(8) == PNG_HEADER, "image_derivative_invalid")
-        require((stage / path / image["original"]).stat().st_size == image["originalBytes"], "image_length_mismatch")
+        original = stage / path / image["original"]
+        actual_bytes = original.stat().st_size
+        if actual_bytes != image["originalBytes"]:
+            verified = (legacy_originals or {}).get(account["bindingId"], {}).get(image["original"])
+            require(verified == {"declaredBytes": image["originalBytes"], "sha256": file_info(original)["sha256"]},
+                    "image_length_mismatch")
+            image["archivedOriginalBytes"] = actual_bytes
     return {"id": account["volumeId"], "path": path}
 
 
@@ -421,7 +427,7 @@ def capture_point(config, stage, backup_id, window, volumes, secrets, keys):
         account["database"] = database_meta(account, databases.get(reference), pg, stage, erp_migrations)
         require(account["database"] is not None or
                 (not account["published"] and not account["ready"] and account["reservation"]), "missing_required_database")
-        account["volume"] = capture_volume(account, volumes, stage)
+        account["volume"] = capture_volume(account, volumes, stage, config.get("legacyOriginals"))
         account["roles"] = capture_roles(account, roles, secrets, stage)
     require({name for name in databases if re.fullmatch(r"gensw582_[0-9a-f]{32}", name)} <=
             {account["reference"] for account in accounts}, "untracked_managed_database")
@@ -477,6 +483,12 @@ def verify_inventory(stage, manifest, files):
                 required_files = [volume + "/" + valid(IMAGE, image[key], "invalid_image_key")
                                   for key in ("original", "thumbnail")]
                 require(set(required_files) <= files, "image_derivative_missing")
+                file_bytes = manifest["files"][required_files[0]]["bytes"]
+                declared = image["originalBytes"]
+                archived = image.get("archivedOriginalBytes", declared)
+                require(type(declared) is int and declared > 0 and type(archived) is int and archived == file_bytes
+                        and ("archivedOriginalBytes" not in image or archived != declared),
+                        "image_length_mismatch")
             backup_paths.update(name for name in files if name.startswith(volume + "/"))
         require(set(account["roles"]) == set(ROLES), "invalid_role_inventory")
         for role, entry in account["roles"].items():

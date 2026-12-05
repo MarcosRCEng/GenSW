@@ -8,6 +8,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -57,6 +58,16 @@ def read_frame(stream):
     return result
 
 
+def read_source_frame(stream):
+    result = read_frame(stream)
+    if result.get("kind") == "failed":
+        reason = result.get("reason")
+        if isinstance(reason, str) and re.fullmatch(r"[a-z][a-z0-9_]{1,79}", reason):
+            raise backup.Rejected(f"source_{reason}")
+        raise backup.Rejected("backup_source_failed")
+    return result
+
+
 def serve(config_file):
     from scheduler import DAILY_TIME, ZONE, due_window
 
@@ -96,10 +107,10 @@ def windows_path(value, *, directory=False, private=False):
 
 
 @contextmanager
-def windows_lock(root):
+def windows_lock(root, name=".pull-578.lock"):
     import msvcrt
 
-    lock = root / ".pull-578.lock"
+    lock = root / name
     if backup.present(lock):
         windows_path(lock, private=True)
     with lock.open("a+b") as stream:
@@ -136,13 +147,13 @@ def temporary_windows_directory(*, prefix, dir):
 
 
 def receive_session(inbound, outbound, config, root, scratch, identity, age):
-    first = read_frame(inbound)
+    first = read_source_frame(inbound)
     backup.require(first.get("kind") == "lookup", "unexpected_backup_frame")
     backup_id = backup.valid(backup.IDENTIFIER, first.get("backupId"), "invalid_backup_id")
     receipt = backup.lookup(root, config, backup_id, windows_path)
     send_frame(outbound, receipt)
 
-    message = read_frame(inbound)
+    message = read_source_frame(inbound)
     if message.get("kind") == "receive":
         backup.require(message.get("backupId") == backup_id, "backup_window_changed")
         receipt = backup.receive_payload(
@@ -150,7 +161,7 @@ def receive_session(inbound, outbound, config, root, scratch, identity, age):
             inbound, expect_eof=False, path_check=windows_path, age=str(age), publish=publish_windows,
             temporary=temporary_windows_directory)
         send_frame(outbound, receipt)
-        message = read_frame(inbound)
+        message = read_source_frame(inbound)
 
     backup.require(message.get("kind") == "complete" and receipt.get("found") is True,
                    "unconfirmed_backup_transfer")

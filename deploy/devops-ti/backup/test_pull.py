@@ -125,6 +125,39 @@ class PullTests(unittest.TestCase):
             with self.subTest(payload=payload[:12]), self.assertRaises(backup.Rejected):
                 pull.read_frame(io.BytesIO(payload))
 
+    def test_source_report_only_surfaces_sanitized_reasons(self):
+        for reason, expected in [("write_sessions_present", "source_write_sessions_present"),
+                                 ("unexpected private detail", "backup_source_failed")]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(backup.Rejected, f"^{expected}$"):
+                pull.read_source_frame(framed({"kind": "failed", "reason": reason}))
+
+    def test_legacy_image_size_exception_is_bound_to_the_verified_file(self):
+        binding = "00000000-0000-0000-0000-000000000001"
+        volume = "00000000-0000-0000-0000-000000000002"
+        name = "gensw582_00000000000000000000000000000001"
+        original, thumbnail = "a" * 32 + ".png", "b" * 32 + ".png"
+        png = backup.PNG_HEADER + b"stored bytes"
+        image = {"id": binding, "mime": "image/png", "original": original, "thumbnail": thumbnail,
+                 "originalBytes": len(png) + 1}
+        account = {"bindingId": binding, "volumeId": volume, "reference": name, "database": {"images": [image]}}
+
+        with tempfile.TemporaryDirectory() as area:
+            root = Path(area)
+            volume_path = root / name
+            volume_path.mkdir()
+            (volume_path / backup.VOLUME_MARKER).write_text(volume, encoding="utf-8")
+            (volume_path / original).write_bytes(png)
+            (volume_path / thumbnail).write_bytes(backup.PNG_HEADER)
+            with self.assertRaisesRegex(backup.Rejected, "^image_length_mismatch$"):
+                backup.capture_volume(account, root, root / "unreviewed")
+            evidence = {binding: {original: {"declaredBytes": image["originalBytes"],
+                                             "sha256": hashlib.sha256(png).hexdigest()}}}
+            backup.capture_volume(account, root, root / "reviewed", evidence)
+            self.assertEqual(image["archivedOriginalBytes"], len(png))
+            (volume_path / original).write_bytes(backup.PNG_HEADER + b"changed byte")
+            with self.assertRaisesRegex(backup.Rejected, "^image_length_mismatch$"):
+                backup.capture_volume(account, root, root / "changed", evidence)
+
 
 if __name__ == "__main__":
     unittest.main()

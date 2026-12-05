@@ -14,6 +14,8 @@ O JSON privado do emissor usa `environment`, `operationalApproved`, `sourceAlias
 
 O manifesto cifrado registra a revisão e as versões, os horários de captura, a identidade dos vínculos e dos recursos, o histórico EF e os hashes. Durante a pausa, a rotina gera dumps PostgreSQL e copia arquivos correspondentes às referências de cada ERP. A API volta antes do empacotamento e da transferência. O destino confere tamanho e SHA-256 do ciphertext, decripta em área privada, verifica o manifesto e os hashes internos e promove o diretório por renomeação atômica. Somente o conjunto cifrado e seu recibo ficam na coleção. Um nome já publicado é consultado e reaproveitado se o ciphertext ainda corresponder ao recibo. Transferências interrompidas ou corrompidas não substituem a cópia anterior.
 
+O emissor exige igualdade entre o tamanho físico do original e o tamanho registrado no ERP. Quando a transferência de uma base legada comprovar uma divergência histórica, a configuração privada `legacyOriginals` pode registrar cada caso pelo ID do vínculo e pelo nome do PNG. A entrada contém `declaredBytes` e o `sha256` conferido na captura autorizada. A aceitação exige a correspondência dos dois valores. O manifesto conserva o valor do ERP e registra o tamanho arquivado em `archivedOriginalBytes`, que o receptor confere com o arquivo.
+
 ## Retirada por SSH a partir do Windows
 
 1. Instale `pull.py` ao lado de `backup.py` em ambos os hosts e `scheduler.py` no DEVOPS-TI. Use Python 3.13 ou superior e o cliente nativo OpenSSH no Windows. Prepare uma chave SSH dedicada no Windows. Fixe a chave de host do DEVOPS-TI a partir de uma impressão digital conferida pelo operador. Na identidade dedicada à coleta no DEVOPS-TI, use a entrada abaixo para essa chave pública. Proteja scripts, configuração e regras de delegação contra escrita pela identidade de coleta. O cliente abre uma única conexão SSH ao DEVOPS-TI e o Windows permanece sem listener de backup.
@@ -31,7 +33,7 @@ python C:\GenSW-Backup\pull.py pull --config C:\GenSW-Backup\receiver.json
 python C:\GenSW-Backup\pull.py status --config C:\GenSW-Backup\receiver.json --backup-id $idDaJanela
 ```
 
-O estado retorna código 0 após conferir o tamanho e SHA-256 do ciphertext com o recibo local, 2 quando falta o conjunto e 1 quando há erro. Inspecione a última cópia íntegra ao diagnosticar o agendamento. Para recuperar em Linux, transfira o ciphertext e o recibo sob custódia autorizada, valide o SHA-256 no cluster isolado e siga a seção de recuperação.
+O estado retorna código 0 após conferir o tamanho e SHA-256 do ciphertext com o recibo local, 2 quando falta o conjunto e 1 quando há erro. Inspecione a última cópia íntegra ao diagnosticar o agendamento. A recuperação pode usar PostgreSQL nativo no Windows. Prepare as mesmas raízes privadas com ACL NTFS restrita, coloque os utilitários PostgreSQL no `PATH`, use o utilitário `UnsealManaged` compilado para o ambiente de recuperação e informe o caminho absoluto de `ageExecutable` no JSON do `restore.py`. Para recuperar em Linux, transfira o ciphertext e o recibo sob custódia autorizada, valide o SHA-256 no cluster isolado e siga a seção de recuperação.
 
 ## Agendamento e falhas
 
