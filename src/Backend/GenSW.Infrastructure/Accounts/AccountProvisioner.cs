@@ -17,6 +17,8 @@ public sealed class AccountProvisioner(
 {
     private const string ErpAdminRole = "Admin";
 
+    private enum ProvisioningStep { Enrollment, ReserveLegacy, VerifyLegacy }
+
     public CatalogBinding CreateBinding(Guid accountId, Guid actorId)
     {
         var id = Guid.NewGuid();
@@ -37,7 +39,19 @@ public sealed class AccountProvisioner(
         };
     }
 
-    public async Task ProvisionAsync(Guid accountId, Guid bindingId,
+    public Task ProvisionAsync(Guid accountId, Guid bindingId,
+        Func<string, CancellationToken, Task> recordStage, CancellationToken ct) =>
+        PrepareAsync(accountId, bindingId, ProvisioningStep.Enrollment, recordStage, ct);
+
+    internal Task ReserveLegacyResourcesAsync(Guid accountId, Guid bindingId, CancellationToken ct) =>
+        PrepareAsync(accountId, bindingId, ProvisioningStep.ReserveLegacy, NoStage, ct);
+
+    internal Task VerifyLegacyResourcesAsync(Guid accountId, Guid bindingId, CancellationToken ct) =>
+        PrepareAsync(accountId, bindingId, ProvisioningStep.VerifyLegacy, NoStage, ct);
+
+    private static Task NoStage(string _, CancellationToken __) => Task.CompletedTask;
+
+    private async Task PrepareAsync(Guid accountId, Guid bindingId, ProvisioningStep step,
         Func<string, CancellationToken, Task> recordStage, CancellationToken ct)
     {
         var reservation = await (from candidate in catalog.Accounts.AsNoTracking()
@@ -48,14 +62,16 @@ public sealed class AccountProvisioner(
             ?? throw new AccountUnavailableException();
         var account = reservation.Account;
         var binding = reservation.Binding;
-        if (binding.Published && binding.Ready)
+        var enrollment = step == ProvisioningStep.Enrollment;
+        if (enrollment && binding.Published && binding.Ready)
             return; // A retry following successful publication never reprovisions or reactivates it.
 
         var managed = resources.Provisioned;
         var reference = ProvisionedAccountResources.Reference(binding.Id);
         var cluster = managed.ExpectedCluster;
         if (account.State != CatalogAccountState.Pending || account.AccessGeneration != 1 || binding.Revision != 1 ||
-            binding.Published || binding.InMaintenance || binding.DatabaseName != reference ||
+            binding.Published || binding.InMaintenance ||
+            (step == ProvisioningStep.ReserveLegacy && binding.Ready) || binding.DatabaseName != reference ||
             binding.DatabaseSecretRef != reference || binding.MaintenanceSecretRef != reference || binding.VolumeRef != reference ||
             binding.ExpectedMigration != managed.MigrationTarget ||
             await catalog.Bindings.AnyAsync(other => other.Id != binding.Id && other.DatabaseName == reference, ct))
@@ -90,7 +106,13 @@ public sealed class AccountProvisioner(
         if (await ScalarAsync(server, "SELECT pg_try_advisory_lock(hashtextextended(@ref, 582))", ct,
             ("ref", reference)) is not true)
             throw new AccountUnavailableException();
-        await PrepareDatabaseAsync(server, binding, reference, ct);
+        if (step != ProvisioningStep.VerifyLegacy)
+            await PrepareDatabaseAsync(server, binding, reference, ct);
+        if (step == ProvisioningStep.ReserveLegacy)
+        {
+            managed.PrepareVolume(reference, binding.VolumeId);
+            return;
+        }
 
         await recordStage("migrate-erp", ct);
         var owner = ProvisionedAccountResources.RoleName(reference, ProvisionedRole.Migrator);
@@ -98,6 +120,48 @@ public sealed class AccountProvisioner(
         await migration.OpenAsync(ct);
         await VerifyDatabaseAsync(migration, cluster, binding, owner, ct);
         await using var db = new GenSWDbContext(new DbContextOptionsBuilder<GenSWDbContext>().UseNpgsql(migration).Options);
+        if (enrollment)
+            await MigrateEnrollmentAsync(db, migration, binding, ct);
+        await PostgreSqlAccountDestination.VerifyHistoryAsync(db, binding.ExpectedMigration, ct);
+
+        if (!enrollment)
+            await VerifyLegacyImagesAsync(db, root, binding.VolumeId, ct);
+        await recordStage("prepare-erp-actor", ct);
+        await PrepareErpAsync(db, migration, account, binding, reservation.DisplayName, reference, enrollment, ct);
+        await recordStage("prepare-private-volume", ct);
+        if (enrollment)
+            managed.PrepareVolume(reference, binding.VolumeId);
+
+        await recordStage("verify-destination", ct);
+        await VerifyFenceAsync(managed, reference, ct);
+        var verified = await destination.VerifyAsync(account, binding, ct);
+        if (!verified.Roles.SequenceEqual([ErpAdminRole]) || verified.ActorName != reservation.DisplayName.Trim())
+            throw new AccountUnavailableException();
+
+        if (enrollment)
+            await recordStage("publish", ct);
+        await using (var transaction = await catalog.Database.BeginTransactionAsync(ct))
+        {
+            await bindings.LockAccountAsync(accountId, ct);
+            if (!await catalog.Accounts.AnyAsync(other => other.Id == accountId && other.Confirmed &&
+                other.State == CatalogAccountState.Pending && other.AccessGeneration == account.AccessGeneration, ct) ||
+                await catalog.Bindings.Where(row => row.Id == binding.Id && row.Revision == binding.Revision &&
+                        !row.Published && !row.InMaintenance)
+                    .ExecuteUpdateAsync(update => update.SetProperty(row => row.Ready, true)
+                        .SetProperty(row => row.VerifiedMigration, binding.ExpectedMigration), ct) != 1)
+                throw new AccountUnavailableException();
+            if (catalog.Bindings.Local.SingleOrDefault(row => row.Id == binding.Id) is { } tracked)
+                await catalog.Entry(tracked).ReloadAsync(ct);
+            await transaction.CommitAsync(ct);
+        }
+
+        if (enrollment)
+            await lifecycle.ActivateAsync(accountId, binding.Id, binding.Revision, account.AccessGeneration, ct);
+    }
+
+    private static async Task MigrateEnrollmentAsync(
+        GenSWDbContext db, NpgsqlConnection migration, CatalogBinding binding, CancellationToken ct)
+    {
         var known = db.Database.GetMigrations().ToArray();
         var applied = (await db.Database.GetAppliedMigrationsAsync(ct)).ToArray();
         if (!known.Take(applied.Length).SequenceEqual(applied) ||
@@ -110,32 +174,34 @@ public sealed class AccountProvisioner(
                 """, ct) is not false))
             throw new AccountUnavailableException();
         await db.GetService<IMigrator>().MigrateAsync(binding.ExpectedMigration, ct);
-        await PostgreSqlAccountDestination.VerifyHistoryAsync(db, binding.ExpectedMigration, ct);
+    }
 
-        await recordStage("prepare-erp-actor", ct);
-        await PrepareErpAsync(db, migration, account, binding, reservation.DisplayName, reference, ct);
-        await recordStage("prepare-private-volume", ct);
-        managed.PrepareVolume(reference, binding.VolumeId);
-
-        await recordStage("verify-destination", ct);
-        await VerifyFenceAsync(managed, reference, ct);
-        var verified = await destination.VerifyAsync(account, binding, ct);
-        if (!verified.Roles.SequenceEqual([ErpAdminRole]) || verified.ActorName != reservation.DisplayName.Trim())
-            throw new AccountUnavailableException();
-
-        await recordStage("publish", ct);
-        await using (var transaction = await catalog.Database.BeginTransactionAsync(ct))
+    private static async Task VerifyLegacyImagesAsync(
+        GenSWDbContext db, string root, Guid volumeId, CancellationToken ct)
+    {
+        using var marker = PrivateVolume.Hold(root, volumeId, FileShare.Read);
+        var keys = await db.ImagensAnimal.Select(row => row.ArquivoKey)
+            .Union(db.ImagensAnimal.Select(row => row.MiniaturaKey))
+            .Union(db.ImagensVariedade.Select(row => row.ArquivoKey))
+            .Union(db.ImagensVariedade.Select(row => row.MiniaturaKey))
+            .ToListAsync(ct);
+        byte[] pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+        var signature = new byte[pngSignature.Length];
+        foreach (var key in keys)
         {
-            await bindings.LockAccountAsync(accountId, ct);
-            if (!await catalog.Accounts.AnyAsync(other => other.Id == accountId && other.Confirmed &&
-                other.State == CatalogAccountState.Pending && other.AccessGeneration == account.AccessGeneration, ct) ||
-                await catalog.Bindings.Where(row => row.Id == binding.Id && !row.Published && !row.InMaintenance)
-                    .ExecuteUpdateAsync(update => update.SetProperty(row => row.Ready, true)
-                        .SetProperty(row => row.VerifiedMigration, binding.ExpectedMigration), ct) != 1)
+            if (key.Length != 36 || !key.EndsWith(".png", StringComparison.Ordinal) ||
+                !Guid.TryParseExact(key[..32], "N", out _))
                 throw new AccountUnavailableException();
-            await transaction.CommitAsync(ct);
+
+            var file = new FileInfo(Path.Combine(root, key));
+            if (!file.Exists || (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new AccountUnavailableException();
+
+            await using var content = file.OpenRead();
+            await content.ReadExactlyAsync(signature, ct);
+            if (!signature.AsSpan().SequenceEqual(pngSignature))
+                throw new AccountUnavailableException();
         }
-        await lifecycle.ActivateAsync(accountId, binding.Id, binding.Revision, account.AccessGeneration, ct);
     }
 
     private static async Task VerifyAdministrationAsync(NpgsqlConnection connection, string cluster,
@@ -241,7 +307,7 @@ public sealed class AccountProvisioner(
     }
 
     private async Task PrepareErpAsync(GenSWDbContext db, NpgsqlConnection connection, CatalogAccount account,
-        CatalogBinding binding, string name, string reference, CancellationToken ct)
+        CatalogBinding binding, string name, string reference, bool seedActor, CancellationToken ct)
     {
         var runtime = ProvisionedAccountResources.RoleName(reference, ProvisionedRole.Runtime);
         var fence = ProvisionedAccountResources.RoleName(reference, ProvisionedRole.Fence);
@@ -265,7 +331,7 @@ public sealed class AccountProvisioner(
         // A committed seed is reused. We refuse an incompatible projection or marker.
         var actor = await db.Users.Include(row => row.Pessoa).SingleOrDefaultAsync(row => row.Id == binding.ErpActorId, ct);
         var role = await db.Roles.SingleOrDefaultAsync(row => row.NormalizedName == "ADMIN", ct);
-        if (actor is null && role is null)
+        if (seedActor && actor is null && role is null)
         {
             var now = clock.GetUtcNow();
             var person = Pessoa.Criar(TipoPessoa.Fisica, name, null, now);

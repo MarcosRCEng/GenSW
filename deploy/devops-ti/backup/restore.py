@@ -2,7 +2,6 @@
 """Restore an authenticated GenSW backup to a dedicated, offline cluster."""
 
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -13,7 +12,10 @@ import subprocess
 import sys
 from uuid import UUID
 
-from backup import Rejected, verified_bundle
+from backup import Rejected, exclusive, verified_bundle
+
+if os.name == "nt":
+    from pull import temporary_windows_directory, windows_lock, windows_path
 
 
 class RecoveryError(Exception):
@@ -48,18 +50,30 @@ def uuid(value):
 
 def private_path(value, directory=False, empty=False):
     path = Path(value)
-    require(path.is_absolute() and path.resolve(strict=True) == path,
-            "restore paths must be absolute canonical paths")
-    mode = path.stat().st_mode
-    right_type = stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)
-    require(right_type and not mode & 0o077, "restore paths must have private permissions")
+    if os.name == "nt":
+        path = windows_path(path, directory=directory, private=True)
+    else:
+        require(path.is_absolute() and path.resolve(strict=True) == path,
+                "restore paths must be absolute canonical paths")
+        mode = path.stat().st_mode
+        right_type = stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)
+        require(right_type and not mode & 0o077, "restore paths must have private permissions")
     if empty:
         require(not any(path.iterdir()), "restore resource root must start empty")
     return path
 
 
-def run(arguments, *, env=None, text=None):
-    result = subprocess.run(arguments, input=text, env=env, text=True, capture_output=True, check=False)
+def recovery_bundle(args, config, identity, scratch):
+    options = {}
+    if os.name == "nt":
+        age = windows_path(config["ageExecutable"])
+        options = {"path_check": windows_path, "age": str(age), "temporary": temporary_windows_directory}
+    return verified_bundle(Path(args.payload), identity, scratch, args.sha256, **options)
+
+
+def run(arguments, *, env=None, text=None, source=None):
+    result = subprocess.run(arguments, input=text, stdin=source, env=env, text=True,
+                            capture_output=True, check=False)
     require(result.returncode == 0, f"{Path(arguments[0]).name} failed during recovery")
     return result.stdout.strip()
 
@@ -80,8 +94,9 @@ class PostgreSQL:
                    text="SET standard_conforming_strings = on;\n" + commands + "\n")
 
     def restore_dump(self, dump, database):
-        run(["pg_restore", "--no-password", "--exit-on-error", "--single-transaction",
-             "--dbname", database, str(dump)], env=self.env)
+        with dump.open("rb") as source:
+            run(["pg_restore", "--no-password", "--exit-on-error", "--single-transaction",
+                 "--dbname", database], env=self.env, source=source)
 
 
 def release_plan(manifest, approvals, accounts):
@@ -140,7 +155,7 @@ def verify_target(pg, config, manifest, accounts):
     require(target_cluster != manifest["clusterName"] and target_cluster, "restore would target the source cluster")
     check = pg.sql(f"""
         SELECT current_setting('cluster_name') = {literal(target_cluster)}
-           AND current_setting('server_version_num')::bigint / 10000 >= {manifest['serverVersionNum'] // 10000}
+           AND current_setting('server_version_num')::integer >= {manifest['serverVersionNum']}
            AND current_setting('server_version_num')::integer >= 160000
            AND current_user = session_user
            AND (SELECT rolsuper FROM pg_roles WHERE rolname = session_user)
@@ -150,7 +165,7 @@ def verify_target(pg, config, manifest, accounts):
                            AND EXISTS (SELECT FROM aclexplode(coalesce(datacl, acldefault('d', datdba)))
                                        WHERE grantee = 0 AND privilege_type = 'CONNECT'));
     """)
-    require(check == "t", "target must be a distinct, empty and restricted PostgreSQL cluster")
+    require(check == "t", "target must be a distinct, empty, restricted and version-compatible PostgreSQL cluster")
     require(config["catalogDatabase"] != pg.admin, "catalog cannot replace the recovery admin database")
     identifier(config["catalogDatabase"])
     role_names = [role["name"] for account in accounts for role in account["roles"].values()]
@@ -301,7 +316,7 @@ def restore_account(pg, config, root, account, plan, volumes, secrets):
         marker = source / ".gensw-volume-id"
         require(marker.read_text(encoding="utf-8").strip() == account["volumeId"], "restored volume identity differs")
         target = volumes / account["reference"]
-        target.mkdir(mode=0o700)
+        target.mkdir(mode=0o777 if os.name == "nt" else 0o700)
         for item in source.iterdir():
             copy_private(item, target / item.name)
     if database:
@@ -390,15 +405,15 @@ def restore(args):
     approvals = json.loads(private_path(config["approval"]).read_text(encoding="utf-8"))
     identity = private_path(config["ageIdentity"])
     scratch = private_path(config["scratch"], directory=True)
-    with (scratch / ".restore.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    lock = windows_lock if os.name == "nt" else exclusive
+    with lock(scratch, ".restore.lock"):
         roots = [private_path(config[key], directory=True, empty=True) for key in ("volumeRoot", "secretRoot", "keyRing")]
         volumes, secrets, key_ring = roots
         for index, path in enumerate(roots + [scratch]):
             require(not any(path == other or path in other.parents or other in path.parents
                             for other in (roots + [scratch])[:index]), "restore roots must be mutually independent")
         pg = PostgreSQL(config)
-        with verified_bundle(Path(args.payload), identity, scratch, args.sha256) as (root, manifest):
+        with recovery_bundle(args, config, identity, scratch) as (root, manifest):
             all_accounts = manifest["accounts"]
             accounts = [row for row in all_accounts if row["bindingId"] == args.binding] if args.binding else all_accounts
             require(not args.binding or len(accounts) == 1, "binding absent from the verified backup")

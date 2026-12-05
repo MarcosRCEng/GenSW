@@ -124,6 +124,115 @@ public sealed class AccountEnrollmentApiTests
     }
 
     [Fact]
+    public async Task Legacy_reservation_stays_closed_until_explicit_publication_and_preserves_the_actor()
+    {
+        await using var server = await EphemeralPostgreSql.StartAsync(clusterName: Cluster);
+        using var paths = new TestPaths();
+        Directory.CreateDirectory(paths.VolumeGate);
+        var settings = await PrepareClusterAsync(server, paths);
+        settings["LegacyAdoption:CatalogCluster"] = Cluster;
+        settings["LegacyAdoption:CatalogDatabase"] =
+            new NpgsqlConnectionStringBuilder(settings["ConnectionStrings:GenSWCatalog"]).Database!;
+        using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Testing");
+            foreach (var (key, value) in settings)
+                builder.UseSetting(key, value);
+            builder.ConfigureServices(services => services.AddScoped<LegacyAccountAdoption>());
+        });
+        using var client = app.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+            HandleCookies = false,
+        });
+
+        const string userName = "legacy-synthetic";
+        const string displayName = "Titular histórico sintético";
+        var accountId = Guid.NewGuid();
+        var actorId = Guid.NewGuid();
+        using var scope = app.Services.CreateScope();
+        var adoption = scope.ServiceProvider.GetRequiredService<LegacyAccountAdoption>();
+        var reservation = await adoption.ReserveAsync(accountId, userName, displayName, actorId, default);
+        Assert.Equal(reservation, await adoption.ReserveAsync(accountId, userName, displayName, actorId, default));
+        await Assert.ThrowsAsync<GenSW.Application.Accounts.AccountUnavailableException>(() =>
+            adoption.ReserveAsync(Guid.NewGuid(), userName, displayName, actorId, default));
+        await AssertStatusAsync(SignInAsync(client, userName), HttpStatusCode.Unauthorized);
+
+        var connection = new NpgsqlConnectionStringBuilder(server.ConnectionString) { Database = reservation.DatabaseName };
+        await using var erp = Erp(connection.ConnectionString);
+        await erp.Database.OpenConnectionAsync();
+        await erp.Database.ExecuteSqlInterpolatedAsync($"SELECT set_config('role', {reservation.DatabaseName + "_owner"}, false)");
+        Assert.Empty(await erp.Database.GetAppliedMigrationsAsync());
+        await Assert.ThrowsAsync<GenSW.Application.Accounts.AccountUnavailableException>(() =>
+            adoption.VerifyAsync(accountId, reservation.BindingId, default));
+
+        const string previousMigration = "20261112205407_AddFormulationOptimization";
+        await erp.GetService<IMigrator>().MigrateAsync(previousMigration);
+        var now = DateTimeOffset.UtcNow;
+        var person = GenSW.Domain.People.Pessoa.Criar(GenSW.Domain.People.TipoPessoa.Fisica, displayName, null, now);
+        var actor = new GenSW.Infrastructure.Identity.ApplicationUser
+        {
+            Id = actorId, Pessoa = person, PessoaId = person.Id, IsActive = true,
+            PasswordHash = "verificador-antigo-sintetico", CreatedAtUtc = now, UpdatedAtUtc = now,
+        };
+        var role = new Microsoft.AspNetCore.Identity.IdentityRole<Guid>("Admin")
+            { Id = Guid.NewGuid(), NormalizedName = "ADMIN" };
+        var species = GenSW.Domain.Species.Especie.Criar("Espécie sintética", null, now);
+        var variety = GenSW.Domain.Varieties.Variedade.Criar(species.Id, "Variedade sintética", now);
+        var png = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2El0AAAAASUVORK5CYII=");
+        var original = $"{Guid.NewGuid():N}.png";
+        var thumbnail = $"{Guid.NewGuid():N}.png";
+        var image = GenSW.Domain.Varieties.ImagemVariedade.Criar(variety.Id, original, thumbnail, png.Length, 1, 1,
+            0, "Cópia sintética", null, now);
+        erp.AddRange(person, actor, role, species, variety, image,
+            new Microsoft.AspNetCore.Identity.IdentityUserRole<Guid> { UserId = actorId, RoleId = role.Id });
+        await erp.SaveChangesAsync();
+        await Assert.ThrowsAsync<GenSW.Application.Accounts.AccountUnavailableException>(() =>
+            adoption.VerifyAsync(accountId, reservation.BindingId, default));
+        Assert.DoesNotContain(Migration, await erp.Database.GetAppliedMigrationsAsync());
+
+        // The operator applies the reviewed range to the restored database before verification.
+        var range = ErpSchemaMaintenance.CreateReviewSql(erp, previousMigration, Migration);
+        await erp.Database.ExecuteSqlRawAsync(range);
+        var volume = Path.Combine(paths.VolumeGate, reservation.DatabaseName);
+        await File.WriteAllBytesAsync(Path.Combine(volume, original), png);
+        await Assert.ThrowsAsync<GenSW.Application.Accounts.AccountUnavailableException>(() =>
+            adoption.VerifyAsync(accountId, reservation.BindingId, default));
+        await File.WriteAllBytesAsync(Path.Combine(volume, thumbnail), png);
+
+        await adoption.VerifyAsync(accountId, reservation.BindingId, default);
+        await using var catalog = Central(server.ConnectionString);
+        var closed = await catalog.Bindings.AsNoTracking().SingleAsync(row => row.Id == reservation.BindingId);
+        Assert.True(closed.Ready);
+        Assert.False(closed.Published);
+        Assert.Equal(CatalogAccountState.Pending, (await catalog.Accounts.AsNoTracking().SingleAsync()).State);
+        await AssertStatusAsync(SignInAsync(client, userName), HttpStatusCode.Unauthorized);
+        await adoption.PublishAsync(accountId, reservation.BindingId, SyntheticPassword, default);
+
+        using var signIn = await SignInAsync(client, userName);
+        Assert.Equal(HttpStatusCode.OK, signIn.StatusCode);
+        var token = await signIn.Content.ReadFromJsonAsync<JsonElement>();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            token.GetProperty("accessToken").GetString());
+        var route = $"/api/v1/variedades/{variety.Id:D}/imagens/{image.Id:D}/conteudo";
+        foreach (var version in new[] { "visualizacao", "miniatura" })
+        {
+            using var response = await client.GetAsync($"{route}?versao={version}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("image/png", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(png, await response.Content.ReadAsByteArrayAsync());
+        }
+
+        erp.ChangeTracker.Clear();
+        var restoredActor = await erp.Users.AsNoTracking().SingleAsync();
+        Assert.Equal(actorId, restoredActor.Id);
+        Assert.Equal(person.Id, restoredActor.PessoaId);
+        Assert.Null(restoredActor.PasswordHash);
+        Assert.Equal(role.Id, (await erp.UserRoles.AsNoTracking().SingleAsync()).RoleId);
+    }
+
+    [Fact]
     public async Task Browser_harness_verifies_two_published_synthetic_destinations()
     {
         var manifest = Environment.GetEnvironmentVariable("GENSW_582_BROWSER_MANIFEST");

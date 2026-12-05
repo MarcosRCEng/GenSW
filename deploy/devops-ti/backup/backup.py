@@ -4,7 +4,6 @@
 import argparse
 from contextlib import contextmanager
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import os
@@ -19,6 +18,9 @@ import sys
 import tarfile
 import tempfile
 import uuid
+
+if os.name != "nt":
+    import fcntl
 
 
 TASK = 578
@@ -99,8 +101,8 @@ def disjoint(*paths):
                     "overlapping_roots")
 
 
-def settings(path):
-    config = read_json(check_path(path, private=True))
+def settings(path, path_check=check_path):
+    config = read_json(path_check(path, private=True))
     require(config["environment"] in {"synthetic", "operational"}, "invalid_environment")
     require(config["environment"] != "operational" or config.get("operationalApproved") is True,
             "operational_approval_required")
@@ -346,7 +348,7 @@ def database_meta(account, source, pg, stage, erp_migrations):
     return result
 
 
-def capture_volume(account, volumes, stage):
+def capture_volume(account, volumes, stage, legacy_originals=None):
     source = volumes / account["reference"]
     references = account["database"]["images"] if account["database"] else []
     if not present(source):
@@ -368,7 +370,13 @@ def capture_volume(account, volumes, stage):
             require(file.is_file(), "image_derivative_missing")
             with file.open("rb") as data:
                 require(data.read(8) == PNG_HEADER, "image_derivative_invalid")
-        require((stage / path / image["original"]).stat().st_size == image["originalBytes"], "image_length_mismatch")
+        original = stage / path / image["original"]
+        actual_bytes = original.stat().st_size
+        if actual_bytes != image["originalBytes"]:
+            verified = (legacy_originals or {}).get(account["bindingId"], {}).get(image["original"])
+            require(verified == {"declaredBytes": image["originalBytes"], "sha256": file_info(original)["sha256"]},
+                    "image_length_mismatch")
+            image["archivedOriginalBytes"] = actual_bytes
     return {"id": account["volumeId"], "path": path}
 
 
@@ -419,7 +427,7 @@ def capture_point(config, stage, backup_id, window, volumes, secrets, keys):
         account["database"] = database_meta(account, databases.get(reference), pg, stage, erp_migrations)
         require(account["database"] is not None or
                 (not account["published"] and not account["ready"] and account["reservation"]), "missing_required_database")
-        account["volume"] = capture_volume(account, volumes, stage)
+        account["volume"] = capture_volume(account, volumes, stage, config.get("legacyOriginals"))
         account["roles"] = capture_roles(account, roles, secrets, stage)
     require({name for name in databases if re.fullmatch(r"gensw582_[0-9a-f]{32}", name)} <=
             {account["reference"] for account in accounts}, "untracked_managed_database")
@@ -475,6 +483,12 @@ def verify_inventory(stage, manifest, files):
                 required_files = [volume + "/" + valid(IMAGE, image[key], "invalid_image_key")
                                   for key in ("original", "thumbnail")]
                 require(set(required_files) <= files, "image_derivative_missing")
+                file_bytes = manifest["files"][required_files[0]]["bytes"]
+                declared = image["originalBytes"]
+                archived = image.get("archivedOriginalBytes", declared)
+                require(type(declared) is int and declared > 0 and type(archived) is int and archived == file_bytes
+                        and ("archivedOriginalBytes" not in image or archived != declared),
+                        "image_length_mismatch")
             backup_paths.update(name for name in files if name.startswith(volume + "/"))
         require(set(account["roles"]) == set(ROLES), "invalid_role_inventory")
         for role, entry in account["roles"].items():
@@ -503,6 +517,8 @@ def extract_archive(archive, stage):
                     and 1 <= len(path.parts) <= 4 and name not in files, "unsafe_archive_path")
             require(0 <= item.size and size + item.size <= limit and len(files) < 1_000_000, "invalid_member_inventory")
             parts = path.parts
+            require(os.name != "nt" or not any(os.path.isreserved(part) for part in parts),
+                    "unsafe_archive_path")
             in_custody = len(parts) == 3 and parts[0] == "custody" and parts[1] in {"managed", "key-ring"}
             in_account = (parts[0] == "accounts" and len(parts) in {3, 4} and
                           (parts[2:] == ("database.dump",) or
@@ -522,19 +538,20 @@ def extract_archive(archive, stage):
 
 
 @contextmanager
-def verified_bundle(payload, identity, scratch, expected_sha256):
+def verified_bundle(payload, identity, scratch, expected_sha256, *, path_check=check_path, age="age",
+                    temporary=tempfile.TemporaryDirectory):
     """Provide a verified, temporary plaintext bundle for receiving or restore."""
-    payload = check_path(payload)
-    identity = check_path(identity, private=True)
-    scratch = check_path(scratch, directory=True, private=True)
+    payload = path_check(payload)
+    identity = path_check(identity, private=True)
+    scratch = path_check(scratch, directory=True, private=True)
     expected_sha = valid(HASH, expected_sha256, "invalid_ciphertext_hash")
     require(payload.stat().st_size <= MAX_BYTES and file_info(payload)["sha256"] == expected_sha, "ciphertext_mismatch")
     with payload.open("rb") as source:
         require(source.read(len(AGE_HEADER)) == AGE_HEADER, "invalid_encrypted_envelope")
-    with tempfile.TemporaryDirectory(prefix=".verify-578-", dir=scratch) as temp:
+    with temporary(prefix=".verify-578-", dir=scratch) as temp:
         stage = Path(temp)
         archive = stage / "bundle.tar"
-        command(["age", "--decrypt", "--identity", str(identity), "--output", str(archive), str(payload)],
+        command([age, "--decrypt", "--identity", str(identity), "--output", str(archive), str(payload)],
                 "decryption_failed", timeout=60 * 60)
         extracted = stage / "contents"
         extracted.mkdir(mode=0o700)
@@ -555,7 +572,11 @@ def destination(config, operation, backup_id, *, payload=None, info=None):
         argv.extend(["--sha256", info["sha256"], "--bytes", str(info["bytes"])])
     result = json.loads(command(argv, "destination_" + operation + "_failed",
                                 source=payload, timeout=60 * 60 if info else 30))
-    require(result.get("ok") is True and result.get("backupId") == backup_id
+    return validate_destination_receipt(config, backup_id, result, info)
+
+
+def validate_destination_receipt(config, backup_id, result, info=None):
+    require(isinstance(result, dict) and result.get("ok") is True and result.get("backupId") == backup_id
             and result.get("sourceAlias") == config["sourceAlias"]
             and result.get("environment") == config["environment"], "unexpected_destination_receipt")
     if result.get("found") is True:
@@ -567,7 +588,7 @@ def destination(config, operation, backup_id, *, payload=None, info=None):
     return result
 
 
-def capture(args):
+def capture(args, deliver=destination):
     config = settings(args.config)
     backup_id = window_id(args.window)
     require(re.fullmatch("[0-9a-f]{40}", config["revision"]) and
@@ -583,7 +604,7 @@ def capture(args):
     check_quiesced = configured_command(config["checkQuiescedCommand"])
     resume = configured_command(config["resumeCommand"])
     with exclusive(scratch, ".capture.lock"):
-        previous = destination(config, "lookup", backup_id)
+        previous = deliver(config, "lookup", backup_id)
         if previous.get("found") is True:
             return {**previous, "reused": True}
         Postgres(config).identity(config["catalogDatabase"])
@@ -607,18 +628,18 @@ def capture(args):
             info = file_info(payload)
             require(0 < info["bytes"] <= MAX_BYTES, "invalid_encrypted_size")
             with payload.open("rb") as encrypted:
-                return destination(config, "receive", backup_id, payload=encrypted, info=info)
+                return deliver(config, "receive", backup_id, payload=encrypted, info=info)
 
 
-def lookup(root, config, backup_id):
+def lookup(root, config, backup_id, path_check=check_path):
     folder = root / backup_id
     base = {"task": TASK, "ok": True, "found": False, "backupId": backup_id,
             "environment": config["environment"], "sourceAlias": config["sourceAlias"]}
     if not present(folder):
         return base
-    folder = check_path(folder, directory=True, private=True)
-    payload = check_path(folder / "bundle.age", private=True)
-    receipt = read_json(check_path(folder / "receipt.json", private=True))
+    folder = path_check(folder, directory=True, private=True)
+    payload = path_check(folder / "bundle.age", private=True)
+    receipt = read_json(path_check(folder / "receipt.json", private=True))
     require(receipt == {**base, **receipt} and receipt.get("environment") == base["environment"]
             and receipt.get("sourceAlias") == base["sourceAlias"] and receipt.get("backupId") == backup_id
             and receipt.get("ok") is True and receipt.get("found") is True and receipt.get("transportIntegrity") is True
@@ -641,39 +662,51 @@ def receive(args):
         prior = lookup(root, config, backup_id)
         if args.operation == "lookup":
             return prior
-        require(not prior["found"], "destination_window_exists")
-        expected = valid(HASH, args.sha256, "invalid_transfer_hash")
-        require(args.bytes is not None and 0 < args.bytes <= MAX_BYTES
-                and args.bytes < shutil.disk_usage(root).free, "insufficient_destination_space")
-        require(args.bytes * 2 < shutil.disk_usage(scratch).free, "insufficient_verify_space")
-        with tempfile.TemporaryDirectory(prefix=".incoming-578-", dir=root) as dirname:
-            incoming = Path(dirname)
-            payload = incoming / "bundle.age"
-            digest = hashlib.sha256()
-            remaining = args.bytes
-            stream = sys.stdin.buffer
-            with payload.open("xb") as output:
-                while remaining:
-                    chunk = stream.read(min(1024**2, remaining))
-                    require(chunk, "truncated_ciphertext")
-                    output.write(chunk)
-                    digest.update(chunk)
-                    remaining -= len(chunk)
-                require(not stream.read(1) and digest.hexdigest() == expected, "transfer_checksum_mismatch")
-                output.flush()
-                os.fsync(output.fileno())
-            with verified_bundle(payload, identity, scratch, expected) as (_, manifest):
-                require(manifest["backupId"] == backup_id and manifest["environment"] == prior["environment"]
-                        and manifest["sourceAlias"] == prior["sourceAlias"], "unexpected_backup_manifest")
-                receipt = {**prior, "found": True, "capturedAtUtc": manifest["capturedAtUtc"],
-                           "captureCompletedAtUtc": manifest["captureCompletedAtUtc"], "verifiedAtUtc": timestamp(),
-                           "bytes": args.bytes, "ciphertextSha256": expected, "transportIntegrity": True,
-                           "decryptionVerified": True, "packageIntegrityVerified": True}
-            write_json(incoming / "receipt.json", receipt)
-            fsync_directory(incoming)
-            os.rename(incoming, root / backup_id)
-            fsync_directory(root)
-        return receipt
+        return receive_payload(root, scratch, identity, prior, args.sha256, args.bytes, sys.stdin.buffer)
+
+
+def publish_directory(incoming, folder):
+    fsync_directory(incoming)
+    os.rename(incoming, folder)
+    fsync_directory(folder.parent)
+
+
+def receive_payload(root, scratch, identity, prior, requested_hash, byte_count, stream, *,
+                    expect_eof=True, path_check=check_path, age="age", publish=publish_directory,
+                    temporary=tempfile.TemporaryDirectory):
+    require(not prior["found"], "destination_window_exists")
+    backup_id = valid(IDENTIFIER, prior["backupId"], "invalid_backup_id")
+    expected = valid(HASH, requested_hash, "invalid_transfer_hash")
+    require(type(byte_count) is int and 0 < byte_count <= MAX_BYTES
+            and byte_count < shutil.disk_usage(root).free, "insufficient_destination_space")
+    require(byte_count * 2 < shutil.disk_usage(scratch).free, "insufficient_verify_space")
+    with temporary(prefix=".incoming-578-", dir=root) as dirname:
+        incoming = Path(dirname)
+        payload = incoming / "bundle.age"
+        digest = hashlib.sha256()
+        remaining = byte_count
+        with payload.open("xb") as output:
+            while remaining:
+                chunk = stream.read(min(1024**2, remaining))
+                require(chunk, "truncated_ciphertext")
+                output.write(chunk)
+                digest.update(chunk)
+                remaining -= len(chunk)
+            require((not expect_eof or not stream.read(1)) and digest.hexdigest() == expected,
+                    "transfer_checksum_mismatch")
+            output.flush()
+            os.fsync(output.fileno())
+        with verified_bundle(payload, identity, scratch, expected, path_check=path_check,
+                             age=age, temporary=temporary) as (_, manifest):
+            require(manifest["backupId"] == backup_id and manifest["environment"] == prior["environment"]
+                    and manifest["sourceAlias"] == prior["sourceAlias"], "unexpected_backup_manifest")
+            receipt = {**prior, "found": True, "capturedAtUtc": manifest["capturedAtUtc"],
+                       "captureCompletedAtUtc": manifest["captureCompletedAtUtc"], "verifiedAtUtc": timestamp(),
+                       "bytes": byte_count, "ciphertextSha256": expected, "transportIntegrity": True,
+                       "decryptionVerified": True, "packageIntegrityVerified": True}
+        write_json(incoming / "receipt.json", receipt)
+        publish(incoming, root / backup_id)
+    return receipt
 
 
 def terminated(_signal, _frame):
