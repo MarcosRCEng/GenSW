@@ -25,6 +25,7 @@ WORKDIR /app
 COPY --from=build /out/api/ ./
 COPY --from=build /out/admin/ ./admin/
 COPY --from=build /out/worker/GenSW.OptimizationWorker ./
+RUN chmod -R a+rX /app
 USER $APP_UID
 ENV HOME=/home/app
 EXPOSE 8080
