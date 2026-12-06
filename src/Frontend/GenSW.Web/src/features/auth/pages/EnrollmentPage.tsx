@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { isHttpError } from '../../../shared/http/httpErrors'
 import { useEnrollmentAvailability } from '../hooks/useEnrollmentAvailability'
 import {
   confirmEnrollment,
   getEnrollmentState,
   isEnrollmentId,
+  readEnrollmentInvitation,
   requestEnrollment,
   resendEnrollmentCode,
   type EnrollmentState,
@@ -24,6 +25,7 @@ const primaryStyle = 'flex w-full justify-center rounded-lg bg-emerald-700 px-4 
 const linkStyle = 'font-semibold text-emerald-800 underline underline-offset-4 hover:text-emerald-950 disabled:cursor-not-allowed disabled:opacity-60'
 const deliveryMessage = 'Se a inscrição puder prosseguir, você receberá um código no e-mail informado.'
 const unavailableMessage = 'Não foi possível concluir esta etapa. Tente novamente.'
+const invalidInvitationMessage = 'O convite é inválido ou expirou. Solicite um novo link.'
 
 function recoverEnrollment(): Enrollment | null {
   try {
@@ -47,14 +49,33 @@ function errorMessage(error: unknown): string {
     : unavailableMessage
 }
 
-function EnrollmentJourney() {
-  const [enrollment, setEnrollment] = useState(recoverEnrollment)
+function EnrollmentJourney({ invitation }: { invitation: string | null }) {
+  const navigate = useNavigate()
+  const [enrollment, setEnrollment] = useState(() => invitation ? null : recoverEnrollment())
+  const [verification, setVerification] = useState<{ token: string; email: string | null } | null>(null)
   const [busy, setBusy] = useState<'request' | 'confirm' | 'resend' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [resent, setResent] = useState(false)
   const requestId = useRef<string | null>(null)
   const id = enrollment?.id
   const state = enrollment?.state
+  const verified = verification?.token === invitation ? verification : null
+
+  useEffect(() => {
+    if (!invitation) return
+
+    const controller = new AbortController()
+    void readEnrollmentInvitation(invitation, controller.signal).then((email) => {
+      if (!controller.signal.aborted) setVerification({ token: invitation, email })
+    }).catch((failure: unknown) => {
+      if (controller.signal.aborted) return
+      setVerification({ token: invitation, email: null })
+      setError(isHttpError(failure) && (failure.status === 400 || failure.status === 403)
+        ? invalidInvitationMessage
+        : errorMessage(failure))
+    })
+    return () => controller.abort()
+  }, [invitation])
 
   useEffect(() => {
     if (!id || (state !== 'checking' && state !== 'provisioning')) return
@@ -87,7 +108,7 @@ function EnrollmentJourney() {
 
   async function submitEnrollment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy) return
+    if (busy || !invitation || !verified?.email) return
 
     const form = new FormData(event.currentTarget)
     setError(null)
@@ -96,16 +117,23 @@ function EnrollmentJourney() {
       requestId.current ??= crypto.randomUUID()
       const id = await requestEnrollment({
         name: String(form.get('name')).trim(),
-        email: String(form.get('email')).trim(),
+        email: verified.email,
         password: String(form.get('password')),
+        invitation,
         requestId: requestId.current,
       })
       storeReceipt(id)
       setEnrollment({ id, state: 'pending' })
+      navigate('/cadastro', { replace: true })
     } catch (error) {
-      setError(isHttpError(error) && error.status === 400
-        ? 'Confira o nome, o e-mail e a senha informados.'
-        : errorMessage(error))
+      if (isHttpError(error) && error.status === 403) {
+        setVerification({ token: invitation, email: null })
+        setError(invalidInvitationMessage)
+      } else {
+        setError(isHttpError(error) && error.status === 400
+          ? 'Confira o nome e a senha informados.'
+          : errorMessage(error))
+      }
     } finally {
       setBusy(null)
     }
@@ -156,7 +184,13 @@ function EnrollmentJourney() {
 
   return (
     <>
-      {!enrollment && (
+      {!enrollment && !invitation && (
+        <p className="mt-3 text-sm leading-6 text-slate-600">Abra o link de convite recebido para solicitar uma conta.</p>
+      )}
+      {!enrollment && invitation && !verified && (
+        <p className="mt-3 text-sm leading-6 text-slate-600" role="status">Verificando o convite…</p>
+      )}
+      {!enrollment && verified?.email && (
         <form className="mt-6 space-y-5" onChange={() => { requestId.current = null }} onSubmit={submitEnrollment}>
           <label className="block text-sm font-medium text-slate-700" htmlFor="enrollment-name">
             Nome completo
@@ -165,8 +199,8 @@ function EnrollmentJourney() {
           </label>
           <label className="block text-sm font-medium text-slate-700" htmlFor="enrollment-email">
             E-mail
-            <input autoComplete="email" className={inputStyle} disabled={busy !== null}
-              id="enrollment-email" maxLength={254} name="email" required type="email" />
+            <input className={`${inputStyle} bg-slate-100`} id="enrollment-email" readOnly
+              type="email" value={verified.email} />
           </label>
           <div>
             <label className="block text-sm font-medium text-slate-700" htmlFor="enrollment-password">Senha</label>
@@ -204,7 +238,7 @@ function EnrollmentJourney() {
               setEnrollment(null)
               setError(null)
               setResent(false)
-            }} type="button">Iniciar outra inscrição</button>
+            }} type="button">Usar outro convite</button>
           </div>
           {resent && (
             <p className="mt-3 text-sm leading-6 text-slate-600" role="status">Reenvio solicitado. Se receber um novo código, use o mais recente.</p>
@@ -241,6 +275,8 @@ function EnrollmentJourney() {
 
 export function EnrollmentPage() {
   const enabled = useEnrollmentAvailability()
+  const { hash } = useLocation()
+  const invitation = new URLSearchParams(hash.slice(1)).get('convite') || null
 
   return (
     <AuthCard title="Solicitar conta">
@@ -251,7 +287,7 @@ export function EnrollmentPage() {
           <Link className={`${linkStyle} mt-6 inline-block text-sm`} to="/login">Voltar ao login</Link>
         </>
       )}
-      {enabled && <EnrollmentJourney />}
+      {enabled && <EnrollmentJourney invitation={invitation} />}
     </AuthCard>
   )
 }

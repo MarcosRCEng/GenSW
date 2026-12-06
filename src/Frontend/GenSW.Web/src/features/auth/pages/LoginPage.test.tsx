@@ -11,18 +11,12 @@ import {
 import type { CurrentUser } from '../types/auth'
 import { AuthProvider } from '../providers/AuthProvider'
 import { AppRoutes } from '../../../routes/AppRoutes'
-import { getEnrollmentAvailability } from '../services/enrollmentService'
 
 vi.mock('../services/authService', () => ({
   bootstrapSession: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
   subscribeToSessionInvalidation: vi.fn(),
-}))
-
-vi.mock('../services/enrollmentService', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../services/enrollmentService')>(),
-  getEnrollmentAvailability: vi.fn(),
 }))
 
 const currentUser: CurrentUser = {
@@ -60,7 +54,6 @@ describe('LoginPage', () => {
     vi.mocked(bootstrapSession).mockResolvedValue(null)
     vi.mocked(logoutSession).mockResolvedValue()
     vi.mocked(subscribeToSessionInvalidation).mockReturnValue(vi.fn())
-    vi.mocked(getEnrollmentAvailability).mockResolvedValue(false)
   })
 
   it('autentica e navega para a área protegida', async () => {
@@ -72,13 +65,9 @@ describe('LoginPage', () => {
     expect(await screen.findByText('Olá, Marina Silva')).toBeInTheDocument()
   })
 
-  it('abre a inscrição antes da autenticação quando habilitada', async () => {
-    vi.mocked(getEnrollmentAvailability).mockResolvedValue(true)
+  it('mantém a tela de login sem cadastro aberto', async () => {
     await renderLogin()
-
-    fireEvent.click(await screen.findByRole('link', { name: 'Solicitar conta' }))
-
-    expect(await screen.findByLabelText('Nome completo')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Solicitar conta' })).toBeNull()
   })
 
   it('mostra mensagem genérica para credenciais rejeitadas', async () => {

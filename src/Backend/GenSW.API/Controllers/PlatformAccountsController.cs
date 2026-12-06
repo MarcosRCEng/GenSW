@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 using GenSW.API.Authentication;
 using GenSW.Infrastructure.Accounts;
 using GenSW.Infrastructure.Authentication;
@@ -15,6 +17,25 @@ public sealed class PlatformAccountsController(
     CatalogDbContext catalog, CatalogPasswordResets passwordResets, AccountLifecycle lifecycle,
     IConfiguration configuration, ILogger<PlatformAccountsController> logger) : ControllerBase
 {
+    [HttpPost("enrollment-invitations")]
+    public IActionResult IssueEnrollmentInvitation(IssueEnrollmentInvitationRequest request,
+        [FromServices] EnrollmentInvitation invitations)
+    {
+        if (!SessionRequest.IsTrustedOrigin(Request, configuration))
+            return StatusCode(StatusCodes.Status403Forbidden);
+        if (!CatalogSessionIdentity.TryReadSubjectAndSession(User, out var operatorId, out _))
+            return Unauthorized();
+
+        var email = request.Email.Trim();
+        if (!EnrollmentInvitation.IsEligibleAddress(email))
+            return Problem(statusCode: 400, title: "Informe um endereço de e-mail válido.");
+
+        var expiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(request.ValidForMinutes);
+        var token = invitations.Issue(email, expiresAtUtc);
+        logger.LogInformation("Operator {OperatorId} issued an ERP enrollment invitation.", operatorId);
+        return Ok(new { path = $"/cadastro#convite={token}", expiresAtUtc });
+    }
+
     [HttpPost("{id:guid}/password-reset")]
     public async Task<IActionResult> IssuePasswordReset(Guid id, CancellationToken ct)
     {
@@ -50,3 +71,8 @@ public sealed class PlatformAccountsController(
             : Accepted(new { state = "deactivating" });
     }
 }
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record IssueEnrollmentInvitationRequest(
+    [Required, StringLength(254)] string Email,
+    [Range(1, EnrollmentInvitation.MaximumLifetimeMinutes)] int ValidForMinutes = EnrollmentInvitation.MaximumLifetimeMinutes);

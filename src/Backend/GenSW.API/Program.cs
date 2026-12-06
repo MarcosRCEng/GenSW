@@ -50,6 +50,7 @@ if (builder.Configuration.GetValue<bool>("Enrollment:Enabled"))
     builder.Services.AddHostedService<EnrollmentWorker>();
 }
 var protection = builder.Services.AddDataProtection().SetApplicationName("GenSW");
+builder.Services.AddSingleton<EnrollmentInvitation>();
 var keyRing = builder.Configuration["DataProtection:KeyRingDirectory"];
 if (builder.Environment.IsEnvironment("Testing") && string.IsNullOrWhiteSpace(keyRing))
 {

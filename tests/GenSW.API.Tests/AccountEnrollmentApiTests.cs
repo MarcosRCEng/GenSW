@@ -6,10 +6,12 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using GenSW.API.Authentication;
 using GenSW.Infrastructure.Accounts;
 using GenSW.Infrastructure.Catalog;
 using GenSW.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -52,15 +54,32 @@ public sealed class AccountEnrollmentApiTests
             HandleCookies = false,
         });
         const string email = "integration-a@example.test";
+        var invitations = app.Services.GetRequiredService<EnrollmentInvitation>();
+        var invitation = invitations.Issue(email, DateTimeOffset.UtcNow.AddHours(1));
+        var expired = invitations.Issue(email, DateTimeOffset.UtcNow.AddMinutes(-1));
+        using var invitationResponse = await client.PostAsJsonAsync($"{Enrollment}/invitation", new { invitation });
+        Assert.Equal(HttpStatusCode.OK, invitationResponse.StatusCode);
+        Assert.Equal(email, (await invitationResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("email").GetString());
+        await AssertStatusAsync(client.PostAsJsonAsync(Enrollment,
+            new { name = "Sintético", email, password = SyntheticPassword }), HttpStatusCode.BadRequest);
+        await AssertStatusAsync(client.PostAsJsonAsync(Enrollment,
+            new { name = "Sintético", email, password = SyntheticPassword, invitation = "inválido" }), HttpStatusCode.Forbidden);
+        await AssertStatusAsync(client.PostAsJsonAsync(Enrollment,
+            new { name = "Sintético", email, password = SyntheticPassword, invitation = expired }), HttpStatusCode.Forbidden);
+        await AssertStatusAsync(client.PostAsJsonAsync(Enrollment,
+            new { name = "Sintético", email = "outro@example.test", password = SyntheticPassword, invitation }), HttpStatusCode.Forbidden);
+        Assert.Empty(Directory.GetFiles(paths.Pickup));
+        await using var catalog = Central(server.ConnectionString);
+        Assert.Empty(await catalog.Enrollments.AsNoTracking().ToListAsync());
         var key = Guid.NewGuid();
-        var duplicate = await Task.WhenAll(RequestAsync(client, email, key), RequestAsync(client, email, key));
+        var duplicate = await Task.WhenAll(RequestAsync(client, email, invitation, key), RequestAsync(client, email, invitation, key));
         var id = duplicate[0];
         Assert.Equal(id, duplicate[1]);
         var firstCode = Assert.Single(Pickup(paths, id));
         Assert.Equal("pending", await StatusAsync(client, id));
         Assert.Equal("pending", await StatusAsync(client, Guid.NewGuid()));
         await AssertStatusAsync(client.PostAsJsonAsync(Enrollment,
-            new { name = "Sintético", email, password = SyntheticPassword, databaseName = "cliente" }),
+            new { name = "Sintético", email, password = SyntheticPassword, invitation, databaseName = "cliente" }),
             HttpStatusCode.BadRequest);
         await AssertStatusAsync(SignInAsync(client, email), HttpStatusCode.Unauthorized);
         await AssertStatusAsync(client.PostAsJsonAsync($"{Enrollment}/{id}/confirm", new { }), HttpStatusCode.BadRequest);
@@ -88,7 +107,6 @@ public sealed class AccountEnrollmentApiTests
         Assert.NotNull(partial.CodeConsumedAtUtc);
         Assert.Null(partial.CodeDigest);
         Assert.Null(partial.PasswordHash);
-        await using var catalog = Central(server.ConnectionString);
         var reserved = await catalog.Bindings.AsNoTracking().SingleAsync(row => row.Id == partial.BindingId);
         Assert.False(reserved.Published);
         await VerifyHistoryAsync(server, reserved);
@@ -115,7 +133,7 @@ public sealed class AccountEnrollmentApiTests
         await AssertStatusAsync(client.PostAsync($"/api/v1/platform/accounts/{complete.AccountId}/password-reset", null),
             HttpStatusCode.Unauthorized);
 
-        var duplicateEmail = await RequestAsync(client, email, Guid.NewGuid());
+        var duplicateEmail = await RequestAsync(client, email, invitation, Guid.NewGuid());
         Assert.NotEqual(id, duplicateEmail);
         var latest = Assert.Single(Pickup(paths, duplicateEmail));
         await AssertStatusAsync(ConfirmAsync(client, duplicateEmail, latest), HttpStatusCode.BadRequest);
@@ -243,6 +261,13 @@ public sealed class AccountEnrollmentApiTests
         await using var server = await EphemeralPostgreSql.StartAsync(clusterName: Cluster);
         using var paths = new TestPaths();
         var settings = await PrepareClusterAsync(server, paths);
+        var keyRing = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(paths.Secrets)!, "browser-key-ring"));
+        var protection = DataProtectionProvider.Create(keyRing, builder => builder.SetApplicationName("GenSW"));
+        var invitations = new EnrollmentInvitation(protection);
+        var expiration = DateTimeOffset.UtcNow.AddMinutes(15);
+        var invitationPaths = new[] { "browser-a@example.test", "browser-b@example.test" }.ToDictionary(
+            email => email, email => $"/cadastro#convite={invitations.Issue(email, expiration)}");
+        settings["DataProtection:KeyRingDirectory"] = keyRing.FullName;
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -269,7 +294,7 @@ public sealed class AccountEnrollmentApiTests
             });
             await File.WriteAllTextAsync(manifest, JsonSerializer.Serialize(new
             {
-                apiUrl, pickupDirectory = paths.Pickup, volumeGatePath = paths.VolumeGate,
+                apiUrl, pickupDirectory = paths.Pickup, volumeGatePath = paths.VolumeGate, invitationPaths,
             }));
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(7));
             while (!File.Exists(manifest + ".done"))
@@ -399,10 +424,10 @@ public sealed class AccountEnrollmentApiTests
         return await catalog.Enrollments.AsNoTracking().SingleAsync(row => row.Id == id);
     }
 
-    private static async Task<Guid> RequestAsync(HttpClient client, string email, Guid key)
+    private static async Task<Guid> RequestAsync(HttpClient client, string email, string invitation, Guid key)
     {
         using var response = await client.PostAsJsonAsync(Enrollment,
-            new { name = "Titular sintético", email, password = SyntheticPassword, requestId = key });
+            new { name = "Titular sintético", email, password = SyntheticPassword, invitation, requestId = key });
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("enrollmentId").GetGuid();
     }

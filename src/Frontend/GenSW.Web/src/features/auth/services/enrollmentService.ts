@@ -7,6 +7,7 @@ interface EnrollmentRequest {
   name: string
   email: string
   password: string
+  invitation: string
   requestId: string
 }
 
@@ -30,6 +31,16 @@ function parseState(value: unknown): EnrollmentState {
 export async function getEnrollmentAvailability(signal: AbortSignal): Promise<boolean> {
   const result = await httpRequest<unknown>(`${endpoint}/availability`, { signal })
   return typeof result === 'object' && result !== null && 'enabled' in result && result.enabled === true
+}
+
+export async function readEnrollmentInvitation(invitation: string, signal: AbortSignal): Promise<string> {
+  const result = await httpRequest<unknown>(`${endpoint}/invitation`, {
+    method: 'POST', body: { invitation }, signal,
+  })
+  if (typeof result === 'object' && result !== null && 'email' in result && typeof result.email === 'string') {
+    return result.email
+  }
+  throw new InvalidApiResponseError()
 }
 
 export async function requestEnrollment(data: EnrollmentRequest): Promise<string> {
