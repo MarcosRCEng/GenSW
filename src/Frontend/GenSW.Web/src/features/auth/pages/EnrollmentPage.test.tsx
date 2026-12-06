@@ -8,6 +8,7 @@ import { EnrollmentPage } from './EnrollmentPage'
 vi.mock('../services/enrollmentService', async (importOriginal) => ({
   ...await importOriginal<typeof enrollment>(),
   getEnrollmentAvailability: vi.fn(),
+  readEnrollmentInvitation: vi.fn(),
   requestEnrollment: vi.fn(),
   confirmEnrollment: vi.fn(),
   resendEnrollmentCode: vi.fn(),
@@ -16,10 +17,11 @@ vi.mock('../services/enrollmentService', async (importOriginal) => ({
 
 const id = 'a6a90b8d-7e95-4d43-b022-8779f99f2204'
 const receiptKey = 'gensw.enrollment.receipt'
+const invitationUrl = '/cadastro#convite=convite-sintetico'
 
-function renderEnrollment() {
+function renderEnrollment(path = '/cadastro') {
   return render(
-    <MemoryRouter initialEntries={['/cadastro']}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route element={<EnrollmentPage />} path="/cadastro" />
         <Route element={<h1>Acessar o sistema</h1>} path="/login" />
@@ -33,6 +35,7 @@ describe('EnrollmentPage', () => {
     sessionStorage.clear()
     vi.resetAllMocks()
     vi.mocked(enrollment.getEnrollmentAvailability).mockResolvedValue(true)
+    vi.mocked(enrollment.readEnrollmentInvitation).mockResolvedValue('pessoa@example.test')
   })
 
   it('solicita, reenvia, confirma e libera o link de entrada quando a conta estiver pronta', async () => {
@@ -42,15 +45,17 @@ describe('EnrollmentPage', () => {
     let finishProvisioning: (state: enrollment.EnrollmentState) => void = () => undefined
     vi.mocked(enrollment.getEnrollmentState).mockImplementation(() => new Promise((resolve) => { finishProvisioning = resolve }))
 
-    renderEnrollment()
+    renderEnrollment(invitationUrl)
     fireEvent.change(await screen.findByLabelText('Nome completo'), { target: { value: 'Pessoa Sintética' } })
-    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'pessoa@example.test' } })
+    expect(screen.getByLabelText('E-mail')).toHaveValue('pessoa@example.test')
+    expect(screen.getByLabelText('E-mail')).toHaveAttribute('readonly')
     fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'senha-exclusiva-de-teste' } })
     fireEvent.click(screen.getByRole('button', { name: 'Enviar inscrição' }))
 
     const input = await screen.findByLabelText('Código de confirmação')
     expect(enrollment.requestEnrollment).toHaveBeenCalledWith({
-      name: 'Pessoa Sintética', email: 'pessoa@example.test', password: 'senha-exclusiva-de-teste', requestId: expect.any(String),
+      name: 'Pessoa Sintética', email: 'pessoa@example.test', password: 'senha-exclusiva-de-teste',
+      invitation: 'convite-sintetico', requestId: expect.any(String),
     })
     expect(sessionStorage.getItem(receiptKey)).toBe(id)
     expect(screen.queryByLabelText('Senha')).toBeNull()
@@ -73,10 +78,9 @@ describe('EnrollmentPage', () => {
 
   it('reutiliza o identificador ao repetir o envio e gera outro quando o formulário muda', async () => {
     vi.mocked(enrollment.requestEnrollment).mockRejectedValue(new NetworkError())
-    renderEnrollment()
-    fireEvent.change(await screen.findByLabelText('Nome completo'), { target: { value: 'Pessoa Sintética' } })
-    const email = screen.getByLabelText('E-mail')
-    fireEvent.change(email, { target: { value: 'pessoa@example.test' } })
+    renderEnrollment(invitationUrl)
+    const name = await screen.findByLabelText('Nome completo')
+    fireEvent.change(name, { target: { value: 'Pessoa Sintética' } })
     fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'senha-exclusiva-de-teste' } })
     const submit = screen.getByRole('button', { name: 'Enviar inscrição' })
 
@@ -84,7 +88,7 @@ describe('EnrollmentPage', () => {
     await screen.findByRole('alert')
     fireEvent.click(submit)
     await screen.findByRole('alert')
-    fireEvent.change(email, { target: { value: 'outra@example.test' } })
+    fireEvent.change(name, { target: { value: 'Outra Pessoa Sintética' } })
     fireEvent.click(submit)
     await screen.findByRole('alert')
 
@@ -125,10 +129,23 @@ describe('EnrollmentPage', () => {
 
   it('não apresenta o formulário quando o ingresso está desabilitado', async () => {
     vi.mocked(enrollment.getEnrollmentAvailability).mockResolvedValue(false)
-    renderEnrollment()
+    renderEnrollment(invitationUrl)
 
     expect(await screen.findByRole('status')).toHaveTextContent('Verificando disponibilidade')
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Inscrições indisponíveis'))
     expect(screen.queryByLabelText('E-mail')).toBeNull()
+    expect(enrollment.readEnrollmentInvitation).not.toHaveBeenCalled()
+  })
+
+  it('orienta o uso do link quando aberto sem convite e bloqueia um convite recusado', async () => {
+    const without = renderEnrollment()
+    expect(await screen.findByText(/abra o link de convite/i)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Nome completo')).toBeNull()
+    without.unmount()
+
+    vi.mocked(enrollment.readEnrollmentInvitation).mockRejectedValue(new HttpError(403))
+    renderEnrollment(invitationUrl)
+    expect(await screen.findByRole('alert')).toHaveTextContent('O convite é inválido ou expirou.')
+    expect(screen.queryByLabelText('Nome completo')).toBeNull()
   })
 })

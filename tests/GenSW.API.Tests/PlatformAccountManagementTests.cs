@@ -85,6 +85,21 @@ public sealed partial class AccountIsolationApiTests
         var support = (await supportLogin.Content.ReadFromJsonAsync<TokenResult>())!;
 
         var accountPath = $"/api/v1/platform/accounts/{b.Account}";
+        const string invitationPath = "/api/v1/platform/accounts/enrollment-invitations";
+        using var deniedErpInvite = await SendAsync(client, HttpMethod.Post, invitationPath, originalSession.Token,
+            content: JsonContent.Create(new { email = "convidado@example.test" }));
+        using var deniedSupportInvite = await SendAsync(client, HttpMethod.Post, invitationPath, support.AccessToken,
+            content: JsonContent.Create(new { email = "convidado@example.test" }));
+        Assert.Equal(HttpStatusCode.Unauthorized, deniedErpInvite.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, deniedSupportInvite.StatusCode);
+        using var issuedInvitation = await SendAsync(client, HttpMethod.Post, invitationPath, platformManager.Token,
+            content: JsonContent.Create(new { email = "convidado@example.test", validForMinutes = 30 }));
+        Assert.Equal(HttpStatusCode.OK, issuedInvitation.StatusCode);
+        var invitePayload = await issuedInvitation.Content.ReadFromJsonAsync<JsonElement>();
+        var issuedPath = invitePayload.GetProperty("path").GetString()!;
+        Assert.StartsWith("/cadastro#convite=", issuedPath);
+        Assert.DoesNotContain("convidado@example.test", issuedPath);
+        Assert.Empty(Directory.GetFiles(pickup));
         var resetPath = accountPath + "/password-reset";
         var deactivatePath = accountPath + "/deactivate";
         using var deniedReset = await SendAsync(client, HttpMethod.Post, resetPath, originalSession.Token);

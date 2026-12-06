@@ -1,8 +1,7 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { isHttpError, NetworkError } from '../../../shared/http/httpErrors'
 import { useAuth } from '../hooks/useAuth'
-import { useEnrollmentAvailability } from '../hooks/useEnrollmentAvailability'
 import { AuthCard } from './AuthCard'
 
 const INVALID_CREDENTIALS_MESSAGE = 'Usuário ou senha inválidos.'
@@ -29,7 +28,6 @@ function getLoginErrorMessage(error: unknown): string {
 
 export function LoginPage() {
   const { login } = useAuth()
-  const enrollmentEnabled = useEnrollmentAvailability()
   const navigate = useNavigate()
   const [userName, setUserName] = useState('')
   const [password, setPassword] = useState('')
@@ -110,11 +108,6 @@ export function LoginPage() {
           {isSubmitting ? 'Entrando…' : 'Entrar'}
         </button>
       </form>
-      {enrollmentEnabled && (
-        <Link className="mt-5 inline-block text-sm font-semibold text-emerald-800 underline underline-offset-4 hover:text-emerald-950" to="/cadastro">
-          Solicitar conta
-        </Link>
-      )}
     </AuthCard>
   )
 }

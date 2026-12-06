@@ -1,6 +1,14 @@
 # Autoinscrição no piloto privado
 
-A rota `/cadastro` é oferecida no login quando `Enrollment__Enabled=true`. Use o ingresso HTTPS privado e a mesma origem para SPA e `/api/v1`, conforme o [runbook da #577](devops-ti-mobile.md). A política do ingresso limita quem chega ao cadastro. A chave de ativação da aplicação controla a disponibilidade da jornada.
+Use o ingresso HTTPS privado e a mesma origem para SPA e `/api/v1`, conforme o [runbook da #577](devops-ti-mobile.md). A política do ingresso limita quem chega ao cadastro. `Enrollment__Enabled=true` disponibiliza a jornada de inscrição pelo convite.
+
+## Emitir um convite
+
+1. Com uma sessão da plataforma no papel `PlatformAccountManager`, envie `POST /api/v1/platform/accounts/enrollment-invitations` com `email` e, opcionalmente, `validForMinutes` entre 1 e 1440. A resposta contém `path` e `expiresAtUtc`. Sem duração explícita, o link vale 24 horas.
+2. Anexe o `path` retornado à origem HTTPS privada do GenSW e entregue o link pelo canal privado aprovado. O link contém o convite protegido pela chave do GenSW no fragmento `#convite=`. O token fica fora da URL enviada ao proxy. Guarde o link apenas no canal de entrega.
+3. O convidado abre o link e confere o e-mail preenchido pelo GenSW. Ele informa seu nome, escolhe sua senha e solicita o código. O servidor confere o vínculo entre o convite e o e-mail antes de registrar a inscrição e entregar o código. O código confirma a propriedade da caixa. O login fica disponível após o provisionamento.
+
+A emissão prepara o link, inclusive com a inscrição fechada. O código só é enviado quando o convidado pede a inscrição em uma janela em que ela está habilitada. A confirmação e o reenvio de uma inscrição já iniciada usam o recibo da jornada.
 
 ## Código e entrega
 
@@ -16,6 +24,12 @@ O endereço de e-mail verificado é o login da conta. O código de seis dígitos
 | `Enrollment__Delivery__Host`, `Port`, `From`, `User`, `Password` | Relay SMTP autenticado com STARTTLS. Forneça os valores pelo ambiente protegido e limite a saída ao relay aprovado. |
 
 A entrega ocorre após a gravação do digest. Se o relay falhar, a inscrição continua pendente e um reenvio pode emitir outro código. Logs de falha usam apenas o identificador interno. O ambiente sintético grava JSON apenas no diretório de ensaio e dispensa SMTP.
+
+### Configurar a entrega real por e-mail
+
+1. Escolha o serviço que enviará mensagens em nome do GenSW. Peça ao administrador de e-mail a confirmação do servidor SMTP, da porta com STARTTLS, da identidade autorizada para autenticação e do endereço remetente verificado. A configuração do GenSW usa SMTP com atualização para TLS por STARTTLS.
+2. Use uma credencial dedicada ao envio e guarde-a na configuração protegida da API. Preencha `Enrollment__Delivery__Host`, `Port`, `From`, `User` e `Password` e use `Mode=Smtp`. Configure `Enrollment__CodeKey` por meio do armazenamento protegido de segredos. Conserve a chave entre reinícios e compartilhe-a apenas entre as instâncias autorizadas.
+3. Restrinja a saída ao relay aprovado. Para a primeira rodada, confira a política de destinatários no relay e emita convites apenas para as caixas aprovadas. Depois da autorização de envio real, use `Enrollment__Delivery__ExternalDeliveryAuthorized=true` e abra `Enrollment__Enabled` somente na janela acordada. Verifique STARTTLS, autenticação, remetente e recebimento do código na caixa autorizada.
 
 ## Provisionar e verificar
 
@@ -44,5 +58,5 @@ Após falha, consulte a fase e a próxima tentativa no catálogo. O trabalhador 
 
 ## Continuidade
 
-- **#583.** Reexecute duas autoinscrições no ingresso sintético Linux. Compare IDs, histórico e marcadores, prove a negação de conexão cruzada e as permissões do runtime e da barreira. Exercite login, refresh, reset, desativação, imagens autenticadas, jobs e locks de volume no host de ensaio. O ensaio inicial pode usar `AccountEnrollmentApiTests`, com os hashes dos SQL revisados em `GENSW_582_CATALOG_SQL_SHA256` e `GENSW_582_ERP_SQL_SHA256`. Para o ensaio no navegador, defina também `GENSW_582_BROWSER_API_DLL` e `GENSW_582_BROWSER_MANIFEST`, inicie o Chrome com a SPA no proxy HTTPS local, use a caixa sintética indicada pelo manifesto e crie o diretório de volume informado após verificar as recusas de login. Escreva o arquivo `<manifesto>.done` após concluir ambas as jornadas. O teste confere as duas publicações após esse sinal.
+- **#583.** Reexecute duas autoinscrições no ingresso sintético Linux. Compare IDs, histórico e marcadores, prove a negação de conexão cruzada e as permissões do runtime e da barreira. Exercite login, refresh, reset, desativação, imagens autenticadas, jobs e locks de volume no host de ensaio. O ensaio inicial pode usar `AccountEnrollmentApiTests`, com os hashes dos SQL revisados em `GENSW_582_CATALOG_SQL_SHA256` e `GENSW_582_ERP_SQL_SHA256`. Para o ensaio no navegador, defina também `GENSW_582_BROWSER_API_DLL` e `GENSW_582_BROWSER_MANIFEST`. Inicie o Chrome com a SPA no proxy HTTPS local, abra o caminho de convite indicado em `invitationPaths` para cada caixa sintética e crie o diretório de volume indicado após verificar as recusas de login. Escreva o arquivo `<manifesto>.done` após concluir ambas as jornadas. O teste confere as duas publicações após esse sinal.
 - **#578.** Capture o catálogo e as reservas pendentes, bancos e volumes com pares de marcadores verificados. Use credencial de backup própria e custódia cifrada para as credenciais gerenciadas e o anel de chaves. No ensaio de recuperação, prepare primeiro o catálogo isolado, credenciais e chaves, depois os bancos e seus volumes. Confirme o histórico EF, os marcadores, o ator e a geração antes de permitir a resolução do vínculo. Exercite restauração de uma conta e retomada de uma reserva parcial com as demais contas disponíveis. Documente horários, verificações, RPO, RTO e o procedimento de alerta.
