@@ -1,0 +1,33 @@
+# AppArmor policy for the non-root GenSW API and its Bubblewrap launcher.
+abi <abi/5.0>,
+include <tunables/global>
+
+profile gensw-api-solver flags=(attach_disconnected,mediate_deleted) {
+  file,
+  network,
+  unix,
+  deny network alg,
+  deny network vsock,
+  capability,
+  userns,
+
+  # Bubblewrap constructs its filesystem inside an unprivileged user namespace.
+  mount fstype=(tmpfs, proc, devpts),
+  mount options in (rw, ro, bind, rbind, remount, nosuid, nodev, noexec, silent,
+                    private, rprivate, slave, rslave, relatime),
+  umount,
+  pivot_root,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9s]*,[^s]??,s[^y]*,sy[^s]*}/** w,
+  deny @{PROC}/sys/** w,
+  deny @{PROC}/{sysrq-trigger,kcore} rwklx,
+  deny /sys/** wklx,
+  deny /sys/{firmware,kernel/security,devices/virtual/powercap}/** r,
+
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (send,receive) peer=gensw-api-solver,
+  ptrace (trace,tracedby,read,readby) peer=gensw-api-solver,
+}

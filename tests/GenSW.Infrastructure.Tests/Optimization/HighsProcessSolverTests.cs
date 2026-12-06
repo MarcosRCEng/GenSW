@@ -87,6 +87,37 @@ public sealed class HighsProcessSolverTests
     }
 
     [Fact]
+    public async Task CalculationBudgetCanExpireBeforeTheWorkerWatchdog()
+    {
+        var model = new OptimizationNativeModel([0, 1], [[1, 0], [-1, 0], [0, -1]], [1, -1, 0], 1e-12);
+
+        var result = await new HighsProcessSolver(TimeSpan.FromSeconds(10)).SolveAsync(
+            model, TimeSpan.FromMilliseconds(1), CancellationToken.None);
+
+        Assert.Equal(OptimizationNativeStatus.TimeLimit, result.Status);
+        Assert.Equal("OrcamentoEsgotado", result.Code);
+    }
+
+    [Fact]
+    public async Task CancellationPropagatesFromInsideTheNativeSimplexCall()
+    {
+        const int columns = 100;
+        const int rows = 340;
+        var random = new Random(579);
+        var model = new OptimizationNativeModel(Enumerable.Repeat(-1.0, columns).ToArray(),
+            Enumerable.Range(0, rows).Select(_ => Enumerable.Range(0, columns)
+                .Select(_ => 0.02 + random.NextDouble()).ToArray()).ToArray(),
+            Enumerable.Repeat(1.0, rows).ToArray(), 1e-12);
+        using var cancellation = new CancellationTokenSource();
+        var solver = new HighsProcessSolver(TimeSpan.FromSeconds(10), onNativeIteration: cancellation.Cancel);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            solver.SolveAsync(model, TimeSpan.FromSeconds(5), cancellation.Token));
+
+        Assert.True(cancellation.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task ProductionSolverFailsClosedWithoutTheLinuxSandbox()
     {
         if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/bwrap")) return;

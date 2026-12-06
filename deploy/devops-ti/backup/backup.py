@@ -373,9 +373,12 @@ def capture_volume(account, volumes, stage, legacy_originals=None):
         original = stage / path / image["original"]
         actual_bytes = original.stat().st_size
         if actual_bytes != image["originalBytes"]:
-            verified = (legacy_originals or {}).get(account["bindingId"], {}).get(image["original"])
-            require(verified == {"declaredBytes": image["originalBytes"], "sha256": file_info(original)["sha256"]},
-                    "image_length_mismatch")
+            # The application records the combined size of both PNG derivatives.
+            thumbnail_bytes = (stage / path / image["thumbnail"]).stat().st_size
+            if actual_bytes + thumbnail_bytes != image["originalBytes"]:
+                verified = (legacy_originals or {}).get(account["bindingId"], {}).get(image["original"])
+                require(verified == {"declaredBytes": image["originalBytes"], "sha256": file_info(original)["sha256"]},
+                        "image_length_mismatch")
             image["archivedOriginalBytes"] = actual_bytes
     return {"id": account["volumeId"], "path": path}
 
