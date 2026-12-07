@@ -7,12 +7,16 @@ import { BreedDetailsPage } from '../features/breeds/pages/BreedDetailsPage'
 import { VarietyDetailsPage } from '../features/varieties/pages/VarietyDetailsPage'
 import { CompareAnimalsPage } from '../features/animals/analytics/CompareAnimalsPage'
 import { AnimalDetailsPage } from '../features/animals/pages/AnimalDetailsPage'
+import { AnimalQrPage } from '../features/animals/field/AnimalQrPage'
+import { AnimalFieldSheetPage } from '../features/animals/field/AnimalFieldSheetPage'
+import { animalQrPath, destinationAfterLogin, isAnimalQrToken } from '../features/animals/field/animalQrNavigation'
 import { AnimalRelatedDetailsPage } from '../features/animals/pages/AnimalRelatedDetailsPage'
 import { AuthenticatedHomePage } from '../features/auth/pages/AuthenticatedHomePage'
 import { AnimalFormPage } from '../features/animals/pages/AnimalFormPage'
 import { AnimalsListPage } from '../features/animals/pages/AnimalsListPage'
 import { LoginPage } from '../features/auth/pages/LoginPage'
 import { EnrollmentPage } from '../features/auth/pages/EnrollmentPage'
+import { PlanPreviewPage } from '../features/auth/pages/PlanPreviewPage'
 import { useAuth } from '../features/auth/hooks/useAuth'
 import { BreedFormPage } from '../features/breeds/pages/BreedFormPage'
 import { BreedsListPage } from '../features/breeds/pages/BreedsListPage'
@@ -64,14 +68,18 @@ function ApplicationLoading() {
 
 function ProtectedRoute() {
   const { isAuthenticated } = useAuth()
+  const { pathname, hash } = useLocation()
+  const token = hash.slice(1)
+  const loginPath = pathname === animalQrPath && isAnimalQrToken(token) ? `/login#animal-qr=${token}` : '/login'
 
-  return isAuthenticated ? <AppShell /> : <Navigate replace to="/login" />
+  return isAuthenticated ? <AppShell /> : <Navigate replace to={loginPath} />
 }
 
 function AnonymousRoute() {
   const { isAuthenticated } = useAuth()
+  const { pathname, hash } = useLocation()
 
-  return isAuthenticated ? <Navigate replace to="/" /> : <Outlet />
+  return isAuthenticated ? <Navigate replace to={pathname === '/login' ? destinationAfterLogin(hash) : '/'} /> : <Outlet />
 }
 
 export function AppRoutes({ readNavigationState }: { readNavigationState?: (state: unknown) => unknown }) {
@@ -84,6 +92,7 @@ export function AppRoutes({ readNavigationState }: { readNavigationState?: (stat
 
   return (
     <Routes location={readNavigationState ? { ...location, state: readNavigationState(location.state) } : undefined}>
+      <Route element={<PlanPreviewPage />} path="/conhecer" />
       <Route element={<AnonymousRoute />}>
         <Route element={<LoginPage />} path="/login" />
         <Route element={<EnrollmentPage />} path="/cadastro" />
@@ -168,6 +177,8 @@ export function AppRoutes({ readNavigationState }: { readNavigationState?: (stat
         <Route element={<SpeciesDetailsPage />} path="/especies/:id" />
         <Route element={<BreedDetailsPage />} path="/racas/:id" />
         <Route element={<VarietyDetailsPage />} path="/variedades/:id" />
+        <Route element={<AnimalQrPage />} path={animalQrPath} />
+        <Route element={<AnimalFieldSheetPage />} path="/animais/:id/ficha-campo" />
         <Route element={<AnimalDetailsPage />} path="/animais/:id" />
         <Route element={<AnimalRelatedDetailsPage section="identificacoes" />} path="/animais/:animalId/identificacoes/:recordId" />
         <Route element={<AnimalRelatedDetailsPage section="registros" />} path="/animais/:animalId/registros/:recordId" />

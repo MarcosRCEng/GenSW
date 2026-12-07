@@ -101,6 +101,7 @@ public sealed partial class AccountIsolationApiTests
         await Task.WhenAll(
             AssertAnimalAsync(client, sessionA.Token, a.Name),
             AssertAnimalAsync(client, sessionB.Token, b.Name));
+        await AssertAnimalQrIsolationAsync(client, sessionA.Token, sessionB.Token);
         var updates = await Task.WhenAll(
             UpdateAsync(client, sessionA.Token, "Atualizado A"),
             UpdateAsync(client, sessionB.Token, "Atualizado B"));
@@ -279,6 +280,33 @@ public sealed partial class AccountIsolationApiTests
     private static Task<HttpResponseMessage> UpdateAsync(HttpClient client, string token, string name) =>
         SendAsync(client, HttpMethod.Put, $"/api/v1/animais/{AnimalId}", token,
             content: JsonContent.Create(new { codigoInterno = "SYN-581", nome = name, especieId = SpeciesId, sexo = 1, escopo = 1 }));
+
+    private static async Task AssertAnimalQrIsolationAsync(HttpClient client, string accountA, string accountB)
+    {
+        const string resolver = "/api/v1/animais/qr/resolver";
+        using var issue = await SendAsync(client, HttpMethod.Get, $"/api/v1/animais/{AnimalId}/qr", accountA);
+        Assert.Equal(HttpStatusCode.OK, issue.StatusCode);
+        Assert.True(issue.Headers.CacheControl?.NoStore);
+        var qrToken = (await issue.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
+
+        using var resolved = await SendAsync(client, HttpMethod.Post, resolver, accountA,
+            content: JsonContent.Create(new { token = qrToken }));
+        Assert.Equal(HttpStatusCode.OK, resolved.StatusCode);
+        Assert.Equal(AnimalId, (await resolved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("animalId").GetGuid());
+
+        using var crossed = await SendAsync(client, HttpMethod.Post, resolver, accountB,
+            content: JsonContent.Create(new { token = qrToken }));
+        Assert.Equal(HttpStatusCode.NotFound, crossed.StatusCode);
+
+        using var anonymous = await SendAsync(client, HttpMethod.Post, resolver,
+            content: JsonContent.Create(new { token = qrToken }));
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+        var alteredToken = (qrToken[0] == 'z' ? "a" : "z") + qrToken[1..];
+        using var tampered = await SendAsync(client, HttpMethod.Post, resolver, accountA,
+            content: JsonContent.Create(new { token = alteredToken }));
+        Assert.Equal(HttpStatusCode.NotFound, tampered.StatusCode);
+    }
 
     private static async Task AssertAnimalAsync(HttpClient client, string token, string name)
     {

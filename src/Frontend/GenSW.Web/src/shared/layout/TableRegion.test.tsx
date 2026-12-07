@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { TableRegion } from './TableRegion'
 
 describe('TableRegion', () => {
@@ -52,5 +52,52 @@ describe('TableRegion', () => {
     scrollWidth = 800
     rerender(<TableRegion label="Resultados"><table><tbody><tr><td>Conteúdo atualizado</td></tr></tbody></table></TableRegion>)
     expect(screen.getByRole('region', { name: 'Resultados' })).toHaveAttribute('tabindex', '0')
+  })
+
+  function renderRecords() {
+    const view = vi.fn(event => event.preventDefault())
+    render(<TableRegion label="Registros">
+      <table><tbody>
+        <tr>
+          <td>Regina</td>
+          <td><a data-record-view href="/pessoas/1" onClick={view}>Visualizar</a></td>
+          <td><button type="button">Editar</button></td>
+        </tr>
+        <tr><td>Subtotal</td></tr>
+      </tbody></table>
+    </TableRegion>)
+    return view
+  }
+
+  it('encaminha o duplo clique pelo link de visualização apenas na linha marcada', () => {
+    const view = renderRecords()
+    fireEvent.click(screen.getByText('Regina'))
+    fireEvent.doubleClick(screen.getByRole('button', { name: 'Editar' }))
+    fireEvent.doubleClick(screen.getByText('Subtotal'))
+    expect(view).not.toHaveBeenCalled()
+    fireEvent.doubleClick(screen.getByText('Regina'))
+    expect(view).toHaveBeenCalledTimes(1)
+  })
+
+  it('reconhece dois toques no mesmo registro sem abrir ao rolar ou após apenas um toque', () => {
+    const view = renderRecords()
+    const cell = screen.getByText('Regina')
+    const pointer = (type: string, x: number) => fireEvent(cell, Object.assign(
+      new Event(type, { bubbles: true }),
+      { pointerType: 'touch', pointerId: 1, isPrimary: true, clientX: x, clientY: 45 },
+    ))
+    const tap = () => {
+      pointer('pointerdown', 12)
+      pointer('pointerup', 12)
+    }
+    tap()
+    expect(view).not.toHaveBeenCalled()
+    pointer('pointerdown', 12)
+    pointer('pointerup', 90)
+    tap()
+    expect(view).not.toHaveBeenCalled()
+    tap()
+    fireEvent.doubleClick(cell)
+    expect(view).toHaveBeenCalledTimes(1)
   })
 })

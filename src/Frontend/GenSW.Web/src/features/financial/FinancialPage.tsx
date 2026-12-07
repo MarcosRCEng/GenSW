@@ -681,7 +681,7 @@ export function FinancialPage() {
                           </td>
                           <td>
                             <div className="finance-actions">
-                              <Link className="secondary" to={`/financeiro/lancamentos/${x.id}`} state={detailsState}>Visualizar</Link>
+                              <Link data-record-view className="secondary" to={`/financeiro/lancamentos/${x.id}`} state={detailsState}>Visualizar</Link>
                               <button
                                 className="secondary"
                                 onClick={() =>

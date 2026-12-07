@@ -185,6 +185,44 @@ describe('AppRoutes', () => {
     expect(await screen.findByRole('heading', { name: 'Acessar o sistema' })).toBeInTheDocument()
   })
 
+  it('preserva o QR Code durante o login e resolve o animal na sessão autenticada', async () => {
+    const id = '38bc3f7b-a8ff-499e-885f-a62c693de76c'
+    vi.mocked(bootstrapSession).mockResolvedValue(null)
+    vi.mocked(getAnimalById).mockResolvedValueOnce({ ...activeAnimal, id, sexo: 1 })
+    vi.mocked(httpRequest).mockResolvedValueOnce({ animalId: id })
+
+    renderApplication('/animais/qr#codigo_opaco-12')
+
+    expect(await screen.findByRole('heading', { name: 'Acessar o sistema' })).toBeInTheDocument()
+    expect(httpRequest).not.toHaveBeenCalledWith('/animais/qr/resolver', expect.anything())
+    fireEvent.change(screen.getByLabelText('Usuário'), { target: { value: 'marina' } })
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'senha' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
+
+    expect(await screen.findByRole('link', { name: 'Ficha de campo e QR Code' })).toHaveAttribute('href', `/animais/${id}/ficha-campo`)
+    expect(httpRequest).toHaveBeenCalledWith('/animais/qr/resolver', {
+      authenticated: true, method: 'POST', body: { token: 'codigo_opaco-12' },
+    })
+    expect(getAnimalById).toHaveBeenCalledWith(id)
+  })
+
+  it('exibe a ficha preenchível com QR Code do cadastro e download da etiqueta', async () => {
+    vi.mocked(bootstrapSession).mockResolvedValue(currentUser)
+    vi.mocked(getEspecieById).mockResolvedValueOnce({ ...activeSpecies, ovipara: true })
+    vi.mocked(httpRequest).mockResolvedValueOnce({ token: 'codigo_opaco-34' })
+
+    renderApplication('/animais/animal-1/ficha-campo')
+
+    const qr = await screen.findByRole('img', { name: 'QR Code do cadastro' })
+    const download = screen.getByRole('link', { name: 'Baixar QR Code' })
+    expect(qr.getAttribute('src')).toMatch(/^data:image\/svg\+xml;/)
+    expect(download).toHaveAttribute('href', qr.getAttribute('src'))
+    expect(download).toHaveAttribute('download', 'qr-AN-000001.svg')
+    expect(screen.getByRole('link', { name: 'Abrir este cadastro pelo QR Code' })).toHaveAttribute('href', `${window.location.origin}/animais/qr#codigo_opaco-34`)
+    expect(screen.getByRole('columnheader', { name: /Peso do ovo/ })).toBeInTheDocument()
+    expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(11)
+  })
+
   it('redireciona um usuário autenticado do login para a área protegida', async () => {
     vi.mocked(bootstrapSession).mockResolvedValue(currentUser)
 
@@ -532,7 +570,7 @@ describe('AppRoutes', () => {
       }
     }
     expect(within(screen.getByRole('main')).getAllByRole('link').map((link) => link.getAttribute('href')).sort()).toEqual([
-      '/animais', '/ciclos-reprodutivos', '/cruzamentos', '/custos-materiais', '/especies',
+      '/animais', '/ciclos-reprodutivos', '/conhecer', '/cruzamentos', '/custos-materiais', '/especies',
       '/estoque/locais', '/estoque/lotes', '/estoque/movimentos', '/estoque/reconciliacao', '/estoque/saldos',
       '/financeiro', '/itens', '/itens/categorias', '/pessoas', '/producao/formulacao', '/producao/ordens', '/producao/ponte-ovos', '/producao/receitas', '/proles', '/propriedades', '/racas', '/variedades',
     ])

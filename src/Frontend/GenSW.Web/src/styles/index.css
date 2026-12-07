@@ -45,6 +45,7 @@ button:disabled { cursor: not-allowed; }
 .app-content [id^="record-"], .app-content h1 { scroll-margin-top: 80px; }
 .table-region { min-width: 0; }
 .table-region-scroll { max-width: 100%; overflow-x: auto; }
+.table-region-scroll tbody > tr:has(a[data-record-view]) > td { touch-action: manipulation; cursor: pointer; }
 .table-region-scroll:focus-visible { outline-offset: -3px; }
 .table-region-notice { margin: 0; padding: 10px 12px; color: var(--text-muted); background: #f3f6f3; font-size: 13px; line-height: 1.5; }
 @media (max-width: 600px) {

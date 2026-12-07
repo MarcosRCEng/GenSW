@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
 import { ModuleNavigation } from '../navigation/ModuleNavigation'
 import { PageHeader } from '../../../shared/layout/PageHeader'
@@ -19,6 +20,9 @@ export function AuthenticatedHomePage() {
         <p className="mt-4 text-sm leading-6 text-slate-600">
           Escolha uma funcionalidade disponível para começar. Módulos planejados ainda não estão disponíveis.
         </p>
+        <Link className="mt-4 inline-block text-sm font-semibold text-emerald-800 underline underline-offset-4" to="/conhecer">
+          Ver demonstração e planos
+        </Link>
       </div>
 
       <ModuleNavigation />

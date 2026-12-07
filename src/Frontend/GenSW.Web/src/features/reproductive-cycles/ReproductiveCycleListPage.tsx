@@ -95,7 +95,7 @@ function CycleList({ crossing, listPath }: { crossing?: string; listPath: string
         </tr></thead><tbody>{result.items.map(item => <tr className="border-t" key={item.id}>
           <td className="p-3">{typeLabel(item.tipo)}</td><td className="p-3">{statusLabel(item.status)}</td><td className="p-3">{item.tipo === 1 ? `${item.ovosEclodidos ?? 0} eclodidos` : `${item.nascidosVivos ?? 0} vivos`}</td>
           <td className="p-3"><div className="flex flex-wrap gap-3">
-            <Link className={actionClass} state={listState} to={`/ciclos-reprodutivos/${item.id}`}>Visualizar</Link>
+            <Link data-record-view className={actionClass} state={listState} to={`/ciclos-reprodutivos/${item.id}`}>Visualizar</Link>
             <Link className={actionClass} state={listState} to={`/ciclos-reprodutivos/${item.id}/editar`}>Editar</Link>
             {item.status === 1 ? <button className={actionClass} disabled={changingStatusId !== null} onClick={() => void complete(item)} type="button">{changingStatusId === item.id ? 'Concluindo…' : 'Concluir'}</button> : null}
           </div></td>

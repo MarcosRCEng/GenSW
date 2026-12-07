@@ -1,4 +1,5 @@
 import { parentReturnState, useRestoredParentSection } from '../../../shared/details/listNavigation'
+import { useDoubleLinkActivation } from '../../../shared/navigation/useDoubleLinkActivation'
 import { useUnsavedChanges } from '../../../shared/navigation/useUnsavedChanges'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
@@ -8,6 +9,12 @@ import { AuthenticatedPhoto } from './AuthenticatedPhoto'
 import './evolution.css'
 
 type PhotoDraft = { caption: string; date: string }
+
+function thumbnailLink(target: EventTarget) {
+  if (!(target instanceof HTMLImageElement) || !target.matches('.animal-photo img')) return
+  return target.closest('article')?.querySelector<HTMLAnchorElement>('a[data-gallery-view]')
+}
+
 function PhotoEditor({ item, root, run, draft, onDraftChange }: { item: Photo; root: string; run: (action: () => Promise<unknown>) => void; draft?: PhotoDraft; onDraftChange: (draft?: PhotoDraft) => void }) {
   const caption = draft?.caption ?? item.legenda ?? ''
   const date = draft?.date ?? item.dataCaptura ?? ''
@@ -25,6 +32,7 @@ export function ImageGallery({ ownerId, kind, readOnly = false, imageContext, pa
 }) {
   const location = useLocation()
   const navigate = useNavigate()
+  const activateThumbnail = useDoubleLinkActivation<HTMLFieldSetElement>(thumbnailLink)
   const parentPath = `/${kind}/${ownerId}`
   const defaults = { page: 1, active: true }
   const restoredSection = useRestoredParentSection(parentPath, 'imagens', defaults)
@@ -85,6 +93,7 @@ export function ImageGallery({ ownerId, kind, readOnly = false, imageContext, pa
       await navigate(to, { state })
     }
     return <Link className="font-semibold text-emerald-700 underline"
+      data-gallery-view
       onClick={kind === 'variedades' ? rememberOrigin : undefined}
       ref={item.id === restoration?.imageId ? imageLinkRef : undefined} state={state} to={to}>Visualizar</Link>
   }
@@ -113,7 +122,7 @@ export function ImageGallery({ ownerId, kind, readOnly = false, imageContext, pa
     {!readOnly && <fieldset disabled={busy}><form onChangeCapture={() => setDirty(true)} onSubmit={upload} className="animal-fields"><label>Arquivo<input type="file" required accept="image/jpeg,image/png,image/webp" onChange={e => setFile(e.target.files?.[0] ?? null)} /></label><label>Legenda do upload<input maxLength={200} value={caption} onChange={e => setCaption(e.target.value)} /></label><label>Data da captura do upload<input type="date" value={date} max={new Date().toISOString().slice(0, 10)} onChange={e => setDate(e.target.value)} /></label><button type="submit" disabled={!file}>Enviar imagem</button></form></fieldset>}
     <p className="animal-notice">Foto preferencial: {preferred?.origem === 'representativa' ? 'escolha explícita' : preferred?.origem === 'ordenacao' ? 'primeira disponível na ordem' : 'nenhuma disponível'}.</p>
     <label>Exibir imagens<select value={String(active)} onChange={e => { setActive(e.target.value === 'true'); setPage(1) }}><option value="true">Ativas</option><option value="false">Inativas</option></select></label>
-    {!items ? !error && <p role="status">Carregando imagens…</p> : <><fieldset disabled={busy} className="animal-gallery">{items.items.map((x, index) => <article key={x.id}>
+    {!items ? !error && <p role="status">Carregando imagens…</p> : <><fieldset {...activateThumbnail} disabled={busy} className="animal-gallery">{items.items.map((x, index) => <article key={x.id}>
       <AuthenticatedPhoto path={x.ativa ? x.thumbnailPath : undefined} name={x.legenda ?? 'animal'} /><p>{x.legenda || 'Sem legenda'}</p><p>{x.dataCaptura || 'Data não informada'}</p><p>{x.representativa ? '★ Representativa' : preferred?.imagem?.id === x.id ? 'Preferencial pela ordem' : x.ativa ? 'Ativa' : 'Inativa'}</p>
       {imageLink(x)}
       {!readOnly && <><PhotoEditor item={x} root={root} draft={drafts[x.id]} onDraftChange={draft => setDrafts(current => { const next = { ...current }; if (draft) next[x.id] = draft; else delete next[x.id]; return next })} run={action => void run(action)} />
