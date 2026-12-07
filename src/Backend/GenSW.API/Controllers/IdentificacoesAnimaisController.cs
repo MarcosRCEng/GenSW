@@ -1,3 +1,4 @@
+using GenSW.API.Authentication;
 using GenSW.API.Contracts.AnimalIdentifications;
 using GenSW.Application.Animals;
 using GenSW.Application.Animals.Identificacoes;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace GenSW.API.Controllers;
 
+[AnimalsModule]
 [ApiController]
 [Authorize]
 [Route("api/v1/animais/{animalId:guid}/identificacoes")]

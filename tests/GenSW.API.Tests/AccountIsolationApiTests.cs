@@ -58,6 +58,15 @@ public sealed partial class AccountIsolationApiTests
             HandleCookies = false,
         });
         var unaffected = await LoginAsync(client, b);
+        using (var status = await SendAsync(client, HttpMethod.Get, "/api/v1/auth/license", unaffected.Token))
+        {
+            Assert.Equal(HttpStatusCode.OK, status.StatusCode);
+            var license = await status.Content.ReadFromJsonAsync<AccountLicense>();
+            Assert.Equal("compatibility", license!.Status);
+            Assert.Contains("financeiro", license.Modules);
+        }
+        using (var finance = await SendAsync(client, HttpMethod.Get, "/api/v1/financeiro/configuracao", unaffected.Token))
+            Assert.Equal(HttpStatusCode.OK, finance.StatusCode);
         using (var incompatible = await LoginResponseAsync(client, a.Login))
             Assert.Equal(HttpStatusCode.ServiceUnavailable, incompatible.StatusCode);
 
@@ -488,6 +497,7 @@ public sealed partial class AccountIsolationApiTests
             catalog.Users.Add(user);
             catalog.Accounts.Add(new CatalogAccount
             {
+                LicenseCohort = LicenseCohort.Compatibility,
                 Id = account.Account, SubjectId = user.Id, State = CatalogAccountState.Active, Confirmed = true,
             });
             catalog.Bindings.Add(new CatalogBinding
@@ -516,6 +526,7 @@ public sealed partial class AccountIsolationApiTests
             catalog.Users.Add(user);
             catalog.Accounts.Add(new CatalogAccount
             {
+                LicenseCohort = LicenseCohort.Compatibility,
                 Id = Guid.NewGuid(), SubjectId = user.Id, State = state, Confirmed = state != CatalogAccountState.Pending,
             });
         }

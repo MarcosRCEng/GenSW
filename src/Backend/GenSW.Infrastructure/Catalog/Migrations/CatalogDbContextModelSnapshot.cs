@@ -31,8 +31,20 @@ namespace GenSW.Infrastructure.Catalog.Migrations
                     b.Property<long>("AccessGeneration")
                         .HasColumnType("bigint");
 
+                    b.Property<bool>("AnimalsGranted")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("Confirmed")
                         .HasColumnType("boolean");
+
+                    b.Property<int>("LicenseCatalogRevision")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LicenseCohort")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("LicenseRevision")
+                        .HasColumnType("bigint");
 
                     b.Property<int>("State")
                         .HasColumnType("integer");
@@ -48,6 +60,8 @@ namespace GenSW.Infrastructure.Catalog.Migrations
                     b.ToTable("CatalogAccounts", null, t =>
                         {
                             t.HasCheckConstraint("CK_CatalogAccounts_Generation", "\"AccessGeneration\" > 0");
+
+                            t.HasCheckConstraint("CK_CatalogAccounts_License", " \"LicenseCohort\" IN (1, 2) AND \"LicenseCatalogRevision\" > 0 AND \"LicenseRevision\" > 0 AND (\"LicenseCohort\" = 2 OR NOT \"AnimalsGranted\") ");
 
                             t.HasCheckConstraint("CK_CatalogAccounts_State", "\"State\" BETWEEN 1 AND 4");
                         });
@@ -246,6 +260,45 @@ namespace GenSW.Infrastructure.Catalog.Migrations
                         {
                             t.HasCheckConstraint("CK_CatalogInitialOperator_Singleton", "\"Id\" = 1");
                         });
+                });
+
+            modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogLicenseAudit", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("AnimalsRequested")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("CatalogRevision")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("ExpectedRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OperatorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Result")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OperatorId");
+
+                    b.HasIndex("AccountId", "OccurredAtUtc");
+
+                    b.ToTable("CatalogLicenseAudits", (string)null);
                 });
 
             modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogPasswordResetGrant", b =>
@@ -623,6 +676,21 @@ namespace GenSW.Infrastructure.Catalog.Migrations
                     b.HasOne("GenSW.Infrastructure.Catalog.CatalogUser", null)
                         .WithMany()
                         .HasForeignKey("SubjectId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogLicenseAudit", b =>
+                {
+                    b.HasOne("GenSW.Infrastructure.Catalog.CatalogAccount", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("GenSW.Infrastructure.Catalog.CatalogUser", null)
+                        .WithMany()
+                        .HasForeignKey("OperatorId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

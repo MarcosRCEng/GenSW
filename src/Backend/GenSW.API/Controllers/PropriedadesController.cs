@@ -1,3 +1,4 @@
+using GenSW.API.Authentication;
 using GenSW.API.Contracts.Properties;
 using GenSW.Application.Properties;
 using Microsoft.AspNetCore.Authorization;
@@ -18,6 +19,7 @@ public sealed class PropriedadesController(PropriedadeService service) : Control
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> Get(Guid id, CancellationToken ct) => Ok(await service.GetAsync(id, ct));
 
+    [AnimalsModule]
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] int page = 1, [FromQuery] int pageSize = 25,
         [FromQuery] string? search = null, [FromQuery] bool? ativo = null, [FromQuery] string sortBy = "nome",

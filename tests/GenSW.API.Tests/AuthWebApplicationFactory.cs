@@ -225,6 +225,7 @@ public sealed class AuthWebApplicationFactory : WebApplicationFactory<Program>, 
 
         var account = new CatalogAccount
         {
+            LicenseCohort = LicenseCohort.Compatibility,
             Id = Guid.NewGuid(), SubjectId = user.Id, Confirmed = true, State = CatalogAccountState.Active,
         };
         await using var erpModel = new GenSWDbContext(erpDatabaseOptions);

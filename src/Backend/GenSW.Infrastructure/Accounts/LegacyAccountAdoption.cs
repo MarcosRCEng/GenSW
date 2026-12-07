@@ -46,7 +46,10 @@ public sealed class LegacyAccountAdoption(
                     if (!(await users.CreateAsync(user)).Succeeded)
                         throw new AccountUnavailableException();
 
-                    account = new CatalogAccount { Id = accountId, SubjectId = user.Id, Confirmed = true };
+                    account = new CatalogAccount
+                    {
+                        Id = accountId, SubjectId = user.Id, Confirmed = true, LicenseCohort = LicenseCohort.Compatibility,
+                    };
                     binding = provisioner.CreateBinding(account.Id, erpActorId);
                     catalog.Accounts.Add(account);
                     catalog.Bindings.Add(binding);

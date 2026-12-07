@@ -45,6 +45,7 @@ public static class DependencyInjection
     {
         services.AddIdentityPersistence(configuration);
         services.AddScoped<CatalogBindings>();
+        services.AddScoped<CatalogLicenses>();
         services.AddScoped<CatalogCredentialRevocation>();
         services.AddScoped<CatalogPasswordResets>();
         services.AddScoped<AccountScope>();

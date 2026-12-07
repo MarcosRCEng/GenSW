@@ -5,6 +5,7 @@ using GenSW.Infrastructure.Accounts;
 using GenSW.Infrastructure.Authentication;
 using GenSW.Infrastructure.Catalog;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,6 +18,53 @@ public sealed class PlatformAccountsController(
     CatalogDbContext catalog, CatalogPasswordResets passwordResets, AccountLifecycle lifecycle,
     IConfiguration configuration, ILogger<PlatformAccountsController> logger) : ControllerBase
 {
+    [HttpGet("{id:guid}/license")]
+    public async Task<IActionResult> GetLicense(Guid id, CancellationToken ct) =>
+        ReadLicense(await catalog.Accounts.AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, ct));
+
+    [HttpPost("license/lookup")]
+    public async Task<IActionResult> FindLicense(FindLicenseRequest request,
+        [FromServices] ILookupNormalizer normalizer, CancellationToken ct)
+    {
+        if (!SessionRequest.IsTrustedOrigin(Request, configuration))
+            return StatusCode(StatusCodes.Status403Forbidden);
+
+        var login = normalizer.NormalizeName(request.UserName.Trim());
+        return ReadLicense(await (from account in catalog.Accounts.AsNoTracking()
+                                  join user in catalog.Users.AsNoTracking() on account.SubjectId equals user.Id
+                                  where user.NormalizedUserName == login
+                                  select account).SingleOrDefaultAsync(ct));
+    }
+
+    [HttpPut("{id:guid}/license/animais")]
+    public async Task<IActionResult> SetAnimalsLicense(Guid id, SetAnimalsLicenseRequest request,
+        [FromServices] CatalogLicenses licenses, CancellationToken ct)
+    {
+        if (!SessionRequest.IsTrustedOrigin(Request, configuration))
+            return StatusCode(StatusCodes.Status403Forbidden);
+        if (!CatalogSessionIdentity.TryReadSubjectAndSession(User, out var operatorId, out _))
+            return Unauthorized();
+
+        var change = await licenses.SetAnimalsAsync(id, operatorId, request.ExpectedRevision, request.Granted, ct);
+        return change switch
+        {
+            null => NotFound(),
+            { Result: LicenseChangeResult.RevisionConflict } => Conflict(new { code = "licenca_revisao_desatualizada", license = change.Value.License }),
+            { Result: LicenseChangeResult.Ineligible } => Conflict(new { code = "licenca_conta_incompativel", license = change.Value.License }),
+            _ => Ok(change.Value.License),
+        };
+    }
+
+    private IActionResult ReadLicense(CatalogAccount? account)
+    {
+        if (!CatalogSessionIdentity.TryReadSubjectAndSession(User, out var operatorId, out _))
+            return Unauthorized();
+
+        logger.LogInformation("Operator {OperatorId} queried ERP license for account {AccountId} at revision {Revision}: {Result}.",
+            operatorId, account?.Id, account?.LicenseRevision, account is null ? "not_found" : "found");
+        return account is null ? NotFound() : Ok(AccountLicense.From(account));
+    }
+
     [HttpPost("enrollment-invitations")]
     public IActionResult IssueEnrollmentInvitation(IssueEnrollmentInvitationRequest request,
         [FromServices] EnrollmentInvitation invitations)
@@ -76,3 +124,12 @@ public sealed class PlatformAccountsController(
 public sealed record IssueEnrollmentInvitationRequest(
     [Required, StringLength(254)] string Email,
     [Range(1, EnrollmentInvitation.MaximumLifetimeMinutes)] int ValidForMinutes = EnrollmentInvitation.MaximumLifetimeMinutes);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record FindLicenseRequest([Required, StringLength(256)] string UserName);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record SetAnimalsLicenseRequest(
+    [property: JsonRequired] bool Granted,
+    [property: JsonRequired]
+    [Range(typeof(long), "1", "9223372036854775807")] long ExpectedRevision);

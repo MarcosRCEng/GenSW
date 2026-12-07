@@ -1,8 +1,10 @@
+using GenSW.API.Authentication;
 using GenSW.API.Contracts.EggProduction;
 using GenSW.Application.Animals.ProducaoOvos;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 namespace GenSW.API.Controllers;
+[AnimalsModule]
 [ApiController, Authorize, Route("api/v1/animais/{animalId:guid}/producoes-ovos")]
 public sealed class ProducoesOvosController(IProducaoOvoService service) : ControllerBase
 {

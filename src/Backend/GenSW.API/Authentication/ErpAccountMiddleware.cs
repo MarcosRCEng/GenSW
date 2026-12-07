@@ -51,6 +51,17 @@ internal sealed class ErpAccountMiddleware(RequestDelegate next)
             http.User = new ClaimsPrincipal(new ClaimsIdentity(claims, "ERP", "sub", "role"));
             http.Response.Headers.CacheControl = "private, no-store";
 
+            var license = AccountLicense.From(resolved.Account);
+            http.Items[typeof(AccountLicense)] = license;
+            if (!license.IsCompatible &&
+                endpoint.Metadata.GetMetadata<AccountSessionAccessAttribute>() is null &&
+                !(license.HasAnimals && endpoint.Metadata.GetMetadata<AnimalsModuleAttribute>() is not null))
+            {
+                await Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Recurso indisponível na licença da conta.",
+                    extensions: new Dictionary<string, object?> { ["code"] = "licenca_acesso_negado" }).ExecuteAsync(http);
+                return;
+            }
+
             if (endpoint.Metadata.GetMetadata<AccountFileAccessAttribute>() is not null)
             {
                 await using var lease = await AccountFileLease.OpenAsync(account, http.RequestAborted);
@@ -85,6 +96,18 @@ internal sealed class ErpAccountMiddleware(RequestDelegate next)
         InvalidOperationException { InnerException: DbException provider } => IsUnavailable(provider),
         _ => false
     };
+}
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+internal sealed class AnimalsModuleAttribute : Attribute;
+
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class AccountSessionAccessAttribute : Attribute;
+
+internal static class AccountLicenseRequest
+{
+    internal static AccountLicense GetAccountLicense(this HttpContext http) =>
+        http.Items[typeof(AccountLicense)] as AccountLicense ?? throw new AccountUnavailableException();
 }
 
 internal static class ErpActorClaim

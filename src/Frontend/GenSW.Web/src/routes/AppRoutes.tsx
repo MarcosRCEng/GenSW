@@ -56,7 +56,7 @@ import { EggAdministrationPage } from '../features/egg-bridge/EggAdministrationP
 import { EggGroupDetailsPage, EggGroupsPage, EggReconciliationPage } from '../features/egg-bridge/EggGroupPages'
 import { CostReferencesPage, CostReferenceDetailsPage, CostReferenceFormPage } from '../features/material-costs/ReferencePages'
 import { CostLotsPage, CostLotPage, CostEvidencePage, CostEvaluationsPage, CostEvaluationPage, CostEvaluationFormPage, CostEstimateFormPage, CostEstimatePage, CostExecutionPage, CostReconciliationPage } from '../features/material-costs/CostPages'
-import { AppShell } from '../shared/layout/AppShell'
+import { LicensedApp } from '../features/auth/navigation/LicensedApp'
 
 function ApplicationLoading() {
   return (
@@ -72,7 +72,7 @@ function ProtectedRoute() {
   const token = hash.slice(1)
   const loginPath = pathname === animalQrPath && isAnimalQrToken(token) ? `/login#animal-qr=${token}` : '/login'
 
-  return isAuthenticated ? <AppShell /> : <Navigate replace to={loginPath} />
+  return isAuthenticated ? <LicensedApp /> : <Navigate replace to={loginPath} />
 }
 
 function AnonymousRoute() {
@@ -214,8 +214,8 @@ export function AppRoutes({ readNavigationState }: { readNavigationState?: (stat
         <Route element={<OffspringFormPage />} path="/proles/nova" />
         <Route element={<OffspringDetailsPage />} path="/proles/:id" />
         <Route element={<OffspringFormPage />} path="/proles/:id/editar" />
+        <Route element={<Navigate replace to="/" />} path="*" />
       </Route>
-      <Route element={<Navigate replace to="/" />} path="*" />
     </Routes>
   )
 }

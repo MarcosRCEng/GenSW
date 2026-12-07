@@ -1,3 +1,4 @@
+using GenSW.API.Authentication;
 using GenSW.API.Contracts.AnimalEvolution;
 using GenSW.Application.Animals.Pesagens;
 using GenSW.Domain.Animals;
@@ -12,6 +13,7 @@ public sealed record PesagemRequest(DateOnly DataMedicao, decimal PesoGramas, Ti
     public PesagemCommand ToCommand() => new(DataMedicao, PesoGramas, TipoMarco, DescricaoMarco, IdadeReferenciaDias, Observacao);
 }
 
+[AnimalsModule]
 [ApiController, Authorize, AnimalEvolution, Route("api/v1/animais/{animalId:guid}/pesagens")]
 public sealed class PesagensController(PesagemService service) : ControllerBase
 {
