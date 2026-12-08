@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import { parentReturnState, readParentReturnState, recordEditState } from '../../../shared/details/listNavigation'
-import { Link, useLocation, useParams } from 'react-router-dom'
+import { Link, useLocation, useOutletContext, useParams } from 'react-router-dom'
 import { DetailField, DetailStatus, DetailsPage } from '../../../shared/details/DetailsPage'
 import { useRecordDetails } from '../../../shared/details/useRecordDetails'
+import type { AccountLicense } from '../../auth/services/licenseService'
 import { getEspecieById } from '../../species/services/speciesService'
 import { getAnimalById } from '../services/animalsService'
 import { AnimalIdentificationsPanel } from '../identifications/components/AnimalIdentificationsPanel'
@@ -28,6 +29,8 @@ function AnimalDetailsRecord({ id }: { id?: string }) {
 }
 
 function AnimalDetailsContent({ animal, retry }: { animal: Animal; retry: () => void }) {
+  const license = useOutletContext<AccountLicense | null>()
+  const showTaxonomyLinks = !license || license.modules.includes('taxonomia')
   const speciesId = animal.sexo === 2 ? animal.especieId : undefined
   const { record: species, state: speciesState, retry: retrySpecies } = useRecordDetails(speciesId, getEspecieById)
   const location = useLocation()
@@ -62,9 +65,9 @@ function AnimalDetailsContent({ animal, retry }: { animal: Animal; retry: () => 
           <DetailField label="Nome">{animal.nome}</DetailField>
           <DetailField label="Status"><DetailStatus active={animal.ativo} /></DetailField>
           <DetailField label="Escopo">{animal.escopo === 1 ? 'Operacional' : 'Referência'}</DetailField>
-          <DetailField label="Espécie"><Link className="font-semibold text-emerald-700 underline" to={`/especies/${animal.especieId}`}>{animal.especie.nomeComum}</Link>{!animal.especie.ativo && ' (inativa)'}</DetailField>
-          <DetailField label="Raça">{animal.raca ? <><Link className="font-semibold text-emerald-700 underline" to={`/racas/${animal.raca.id}`}>{animal.raca.nome}</Link>{!animal.raca.ativo && ' (inativa)'}</> : null}</DetailField>
-          <DetailField label="Variedade">{animal.variedade ? <><Link className="font-semibold text-emerald-700 underline" to={`/variedades/${animal.variedade.id}`}>{animal.variedade.nome}</Link>{!animal.variedade.ativo && ' (inativa)'}</> : null}</DetailField>
+          <DetailField label="Espécie">{showTaxonomyLinks ? <Link className="font-semibold text-emerald-700 underline" to={`/especies/${animal.especieId}`}>{animal.especie.nomeComum}</Link> : animal.especie.nomeComum}{!animal.especie.ativo && ' (inativa)'}</DetailField>
+          <DetailField label="Raça">{animal.raca ? <>{showTaxonomyLinks ? <Link className="font-semibold text-emerald-700 underline" to={`/racas/${animal.raca.id}`}>{animal.raca.nome}</Link> : animal.raca.nome}{!animal.raca.ativo && ' (inativa)'}</> : null}</DetailField>
+          <DetailField label="Variedade">{animal.variedade ? <>{showTaxonomyLinks ? <Link className="font-semibold text-emerald-700 underline" to={`/variedades/${animal.variedade.id}`}>{animal.variedade.nome}</Link> : animal.variedade.nome}{!animal.variedade.ativo && ' (inativa)'}</> : null}</DetailField>
           <DetailField label="Sexo">{sex}</DetailField>
           <DetailField label="Data de nascimento">{animal.dataNascimento?.split('-').reverse().join('/')}</DetailField>
         </dl>

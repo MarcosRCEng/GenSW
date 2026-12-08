@@ -687,12 +687,6 @@ namespace GenSW.Infrastructure.Catalog.Migrations
                         .HasForeignKey("AccountId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
-
-                    b.HasOne("GenSW.Infrastructure.Catalog.CatalogUser", null)
-                        .WithMany()
-                        .HasForeignKey("OperatorId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
                 });
 
             modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogPasswordResetGrant", b =>

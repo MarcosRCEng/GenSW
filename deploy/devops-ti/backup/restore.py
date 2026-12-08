@@ -12,7 +12,8 @@ import subprocess
 import sys
 from uuid import UUID
 
-from backup import Rejected, exclusive, verified_bundle
+from backup import (COMPATIBILITY, LICENSES, MAX_REVISION, PILOT, PILOT_MIGRATION, Rejected,
+                    exclusive, license_state, valid_license, verified_bundle, verify_license_inventory)
 
 if os.name == "nt":
     from pull import temporary_windows_directory, windows_lock, windows_path
@@ -24,6 +25,7 @@ class RecoveryError(Exception):
 
 ROLE_SUFFIXES = {"Runtime": "_rt", "Fence": "_fence", "Migrator": "_owner"}
 PENDING, ACTIVE, DEACTIVATING, INACTIVE = range(1, 5)
+AUDIT_ATTRIBUTION_MIGRATION = "20261208223105_RetainLicenseAuditAttribution"
 
 
 def require(condition, reason):
@@ -99,6 +101,12 @@ class PostgreSQL:
                  "--dbname", database], env=self.env, source=source)
 
 
+def approval_object(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate fields in the recovery review")
+    return result
+
+
 def release_plan(manifest, approvals, accounts):
     require(approvals["clusterName"] == manifest["clusterName"] and approvals["backupId"] == manifest["backupId"],
             "security review does not match the backup")
@@ -106,6 +114,11 @@ def release_plan(manifest, approvals, accounts):
     require(isinstance(current, dict), "invalid reviewed accounts")
     require(set(current).issubset({account["accountId"] for account in manifest["accounts"]}),
             "security review contains an unknown account")
+    bindings = {(row["accountId"], row["bindingId"]) for row in manifest["accounts"]}
+    for account_id, review in current.items():
+        require((account_id, review["bindingId"]) in bindings, "review binding does not match the account")
+        if "license" in review:
+            require(valid_license(review["license"]), "invalid current license review")
     rows = {}
     for account in accounts:
         account_id = account["accountId"]
@@ -148,6 +161,47 @@ def release_plan(manifest, approvals, accounts):
         require(next_generation <= 9223372036854775807, "no fresh recovery generation available")
         rows[account["bindingId"]] = (state, next_generation, allow_login, resume)
     return rows
+
+
+def reconcile_licenses(captured, approvals, accounts):
+    """Decide rights independently of the published binding's login."""
+    kept = {}
+    compatibility = {"cohort": COMPATIBILITY, "catalogRevision": 1, "revision": 1, "animalsGranted": False}
+    bindings = {(row["accountId"], row["bindingId"]) for row in accounts}
+    reviews = approvals["accounts"]
+    if captured is None:
+        # Pre-license catalogs can only reopen independently confirmed legacy accounts.
+        return None, {account_id for account_id, review in reviews.items()
+                      if (account_id, review["bindingId"]) in bindings and review.get("license") == compatibility}
+
+    for account_id, record in captured.items():
+        archived = license_state(record)
+        review = reviews.get(account_id)
+        current = review.get("license") if review and (account_id, review["bindingId"]) in bindings else None
+        if current is not None:
+            require(current["cohort"] == archived["cohort"] and current["catalogRevision"] == archived["catalogRevision"]
+                    and current["revision"] >= archived["revision"]
+                    and (current["revision"] != archived["revision"] or current == archived),
+                    "current license conflicts with captured cohort, grant or revision")
+            kept[account_id] = current
+        elif archived["cohort"] == PILOT and archived["animalsGranted"]:
+            require(archived["revision"] < MAX_REVISION, "no fresh license revision available")
+            kept[account_id] = {**archived, "animalsGranted": False, "revision": archived["revision"] + 1}
+        else:
+            kept[account_id] = archived
+    return kept, None
+
+
+def restrict_legacy_release(plans, accounts, approved_legacy):
+    if approved_legacy is None:
+        return plans
+    restricted = {}
+    for row in accounts:
+        binding = row["bindingId"]
+        state, generation, login, resume = plans[binding]
+        compatible = row["accountId"] in approved_legacy
+        restricted[binding] = (state, generation, login and compatible, resume and compatible)
+    return restricted
 
 
 def verify_target(pg, config, manifest, accounts):
@@ -340,7 +394,7 @@ def restore_account(pg, config, root, account, plan, volumes, secrets):
         restore_database_acl(pg, name, database)
 
 
-def reconcile_catalog(pg, config, approvals, accounts, plans, selected):
+def reconcile_catalog(pg, config, approvals, accounts, plans, selected, licenses, migrations):
     catalog = config["catalogDatabase"]
     statements = ["BEGIN;", 'UPDATE public."CatalogSessions" SET "RevokedAtUtc" = clock_timestamp() '
                   'WHERE "RevokedAtUtc" IS NULL;',
@@ -350,7 +404,8 @@ def reconcile_catalog(pg, config, approvals, accounts, plans, selected):
                   'WHERE "AccountId" IS NULL;',
                   'UPDATE public."CatalogEnrollments" SET "RetryAtUtc" = NULL WHERE "RetryAtUtc" IS NOT NULL;']
     require(isinstance(approvals["platformSubjects"], list), "invalid platform recovery review")
-    approved_subjects = set(approvals["platformSubjects"]) if not selected else set()
+    platform_subjects = set(approvals["platformSubjects"]) if not selected else set()
+    approved_subjects = platform_subjects.copy()
     accounts_seen = set()
     # Apply each account state once, from its published or resumable binding when present.
     for account in sorted(accounts, key=lambda row: not (row["published"] or plans[row["bindingId"]][3])):
@@ -373,10 +428,29 @@ def reconcile_catalog(pg, config, approvals, accounts, plans, selected):
     condition = f' WHERE "Id" NOT IN ({retained})' if retained else ""
     statements.append('UPDATE public."CatalogUsers" SET "IsActive" = false, "PasswordHash" = NULL, '
                       f'"SecurityStamp" = NULL{condition};')
+    platform = ", ".join(uuid(subject) for subject in sorted(platform_subjects))
+    platform_condition = f' WHERE "UserId" NOT IN ({platform})' if platform else ""
+    statements.append(f'DELETE FROM public."CatalogUserRoles"{platform_condition};')
+    if licenses is not None:
+        for account_id, license in licenses.items():
+            grant = str(license["animalsGranted"]).lower()
+            statements.append(f'UPDATE public."CatalogAccounts" SET "AnimalsGranted" = {grant}, '
+                              f'"LicenseRevision" = {license["revision"]} WHERE "Id" = {uuid(account_id)};')
     if selected:
         selected_account = uuid(accounts[0]["accountId"])
         selected_binding = uuid(selected)
         selected_subject = uuid(accounts[0]["subjectId"])
+        if licenses is not None:
+            statements.append(f'DELETE FROM public."CatalogLicenseAudits" WHERE "AccountId" <> {selected_account};')
+            # Older licensed dumps still reference the login record from the immutable audit.
+            # Remove that dependency using the same schema change as the catalog migration.
+            if AUDIT_ATTRIBUTION_MIGRATION not in migrations:
+                statements.extend([
+                    'ALTER TABLE public."CatalogLicenseAudits" DROP CONSTRAINT '
+                    '"FK_CatalogLicenseAudits_CatalogUsers_OperatorId";',
+                    'INSERT INTO public."__EFMigrationsHistory" ("MigrationId", "ProductVersion") '
+                    f"VALUES ('{AUDIT_ATTRIBUTION_MIGRATION}', '8.0.10');",
+                ])
         statements.extend([
             'DELETE FROM public."CatalogRefreshTokens" WHERE "SessionId" IN '
             f'(SELECT "Id" FROM public."CatalogSessions" WHERE "BindingId" IS DISTINCT FROM {selected_binding});',
@@ -384,7 +458,7 @@ def reconcile_catalog(pg, config, approvals, accounts, plans, selected):
             f'DELETE FROM public."CatalogEnrollments" WHERE "BindingId" IS DISTINCT FROM {selected_binding};',
             'DELETE FROM public."CatalogPasswordResetGrants";',
             'DELETE FROM public."CatalogInitialOperator";',
-            'DELETE FROM public."CatalogUserRoles";',
+            'DELETE FROM public."CatalogRoles";',
             f'DELETE FROM public."CatalogBindings" WHERE "Id" <> {selected_binding};',
             f'DELETE FROM public."CatalogAccounts" WHERE "Id" <> {selected_account};',
             f'DELETE FROM public."CatalogUsers" WHERE "Id" <> {selected_subject};',
@@ -402,7 +476,8 @@ def verify_catalog_pairs(pg, catalog, accounts):
 
 def restore(args):
     config = json.loads(private_path(args.config).read_text(encoding="utf-8"))
-    approvals = json.loads(private_path(config["approval"]).read_text(encoding="utf-8"))
+    approvals = json.loads(private_path(config["approval"]).read_text(encoding="utf-8"),
+                           object_pairs_hook=approval_object)
     identity = private_path(config["ageIdentity"])
     scratch = private_path(config["scratch"], directory=True)
     lock = windows_lock if os.name == "nt" else exclusive
@@ -419,8 +494,10 @@ def restore(args):
             require(not args.binding or len(accounts) == 1, "binding absent from the verified backup")
             require(len({row["bindingId"] for row in accounts}) == len(accounts), "duplicate binding in the backup")
             plans = release_plan(manifest, approvals, accounts)
-            verify_target(pg, config, manifest, accounts)
             catalog = manifest["catalog"]
+            if manifest["formatVersion"] == 2 or PILOT_MIGRATION not in catalog["migrations"]:
+                reconcile_licenses(catalog.get("licenses"), approvals, accounts)
+            verify_target(pg, config, manifest, accounts)
             name = config["catalogDatabase"]
             require(catalog["dump"] == "catalog.dump" and catalog["allowConnections"], "unexpected catalog archive")
             require(not any(entry["grantee"].startswith("gensw582_") for entry in catalog["acl"]),
@@ -429,12 +506,28 @@ def restore(args):
             pg.restore_dump(root / catalog["dump"], name)
             require(history(pg, name) == catalog["migrations"], "restored catalog migration history differs")
             verify_catalog_pairs(pg, name, all_accounts)
+            captured = json.loads(pg.sql(LICENSES, name)) if PILOT_MIGRATION in catalog["migrations"] else None
+            verify_license_inventory(captured, catalog["migrations"], all_accounts)
+            if manifest["formatVersion"] == 2:
+                require(catalog["licenses"] == captured, "restored license or audit differs from the manifest")
+            licenses, approved_legacy = reconcile_licenses(captured, approvals, accounts)
+            plans = restrict_legacy_release(plans, accounts, approved_legacy)
             for key in (root / "custody/key-ring").iterdir():
                 copy_private(key, key_ring / key.name)
             for account in accounts:
                 restore_account(pg, config, root, account, plans[account["bindingId"]], volumes, secrets)
-            reconcile_catalog(pg, config, approvals, accounts, plans, args.binding)
+            reconcile_catalog(pg, config, approvals, accounts, plans, args.binding, licenses, catalog["migrations"])
+            target_migrations = catalog["migrations"]
+            if args.binding and captured is not None and AUDIT_ATTRIBUTION_MIGRATION not in target_migrations:
+                target_migrations = [*target_migrations, AUDIT_ATTRIBUTION_MIGRATION]
+            require(history(pg, name) == target_migrations, "reconciled catalog migration history differs")
             verify_catalog_pairs(pg, name, accounts)
+            if captured is not None:
+                retained_accounts = {row["accountId"] for row in accounts} if args.binding else captured.keys()
+                expected = {account_id: {**captured[account_id], **licenses[account_id]}
+                            for account_id in retained_accounts}
+                require(json.loads(pg.sql(LICENSES, name)) == expected,
+                        "reconciled license or retained audit differs from the recovery plan")
             for account in accounts:
                 if plans[account["bindingId"]][2]:
                     verify_runtime_grants(pg, account["database"]["name"], account["roles"])

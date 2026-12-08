@@ -39,7 +39,8 @@ public sealed partial class AccountEnrollmentApiTests
         var settings = await PrepareClusterAsync(server, paths);
         var browserManifest = Environment.GetEnvironmentVariable("GENSW_597_BROWSER_MANIFEST");
         var browserApiDll = Environment.GetEnvironmentVariable("GENSW_597_BROWSER_API_DLL");
-        if (browserManifest is not null && browserApiDll is not null)
+        var recoveryManifest = Environment.GetEnvironmentVariable("GENSW_599_RECOVERY_MANIFEST");
+        if (recoveryManifest is not null || browserManifest is not null && browserApiDll is not null)
         {
             var keys = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(paths.Secrets)!, "pilot-test-key-ring"));
             var protection = DataProtectionProvider.Create(keys, builder => builder.SetApplicationName("GenSW"));
@@ -48,6 +49,10 @@ public sealed partial class AccountEnrollmentApiTests
         }
         await using var catalog = Central(server.ConnectionString);
         var operatorId = await AddPilotOperatorAsync(catalog);
+        await catalog.Database.ExecuteSqlRawAsync("""
+            REVOKE ALL ON public."CatalogLicenseAudits" FROM gensw_582_catalog_runtime;
+            GRANT INSERT ON public."CatalogLicenseAudits" TO gensw_582_catalog_runtime;
+            """);
 
         using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
@@ -65,13 +70,8 @@ public sealed partial class AccountEnrollmentApiTests
 
         var a = await EnrollPilotAsync(client, paths, server, platformToken, PilotA);
         var b = await EnrollPilotAsync(client, paths, server, platformToken, PilotB);
-        var speciesId = Guid.NewGuid();
-        var animalId = Guid.NewGuid();
-        var imageId = Guid.NewGuid();
-        var original = Guid.NewGuid().ToString("N") + ".png";
-        var thumbnail = Guid.NewGuid().ToString("N") + ".png";
-        var pixelsA = await SeedPilotAnimalAsync(a, "Animal piloto A", MagickColors.Red);
-        var pixelsB = await SeedPilotAnimalAsync(b, "Animal piloto B", MagickColors.Blue);
+        await VerifyHistoryAsync(server, a);
+        await VerifyHistoryAsync(server, b);
 
         using var loginA = await SignInAsync(client, PilotA);
         using var loginB = await SignInAsync(client, PilotB);
@@ -84,12 +84,13 @@ public sealed partial class AccountEnrollmentApiTests
         Assert.Equal("pending", selfB.Status);
         Assert.Empty(selfB.Modules);
 
-        var animal = $"/api/v1/animais/{animalId}";
-        var image = animal + $"/imagens/{imageId}/conteudo";
+        const string initialSpecies = "/api/v1/animais/especie-inicial";
+        var initial = new { nomeComum = "Ave sintética", ovipara = true };
         const string resolve = "/api/v1/animais/qr/resolver";
         const string finance = "/api/v1/financeiro/configuracao";
-        await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Get, animal, tokenB));
-        await AssertStatusAsync(ProbeAsync(client, HttpMethod.Get, animal, "invalid"), HttpStatusCode.Unauthorized);
+        await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Get, "/api/v1/animais", tokenB));
+        await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Put, initialSpecies, tokenB, initial));
+        await AssertStatusAsync(ProbeAsync(client, HttpMethod.Get, "/api/v1/animais", "invalid"), HttpStatusCode.Unauthorized);
         await AssertStatusAsync(ProbeAsync(client, HttpMethod.Get, LicensePath, platformToken), HttpStatusCode.Unauthorized);
         await AssertStatusAsync(ProbeAsync(client, HttpMethod.Get, $"{PlatformAccounts}/{b.AccountId}/license", tokenA),
             HttpStatusCode.Unauthorized);
@@ -108,6 +109,28 @@ public sealed partial class AccountEnrollmentApiTests
             Assert.Equal(selfA.Revision + 1, grant.Revision);
             Assert.Equal(new[] { "animais" }, grant.Modules);
         });
+        Assert.Equal(0, (await ReadJsonAsync(ProbeAsync(client, HttpMethod.Get, "/api/v1/especies", tokenA)))
+            .GetProperty("totalItems").GetInt32());
+        Assert.Equal(0, (await ReadJsonAsync(ProbeAsync(client, HttpMethod.Get, "/api/v1/animais", tokenA)))
+            .GetProperty("totalItems").GetInt32());
+        await AssertStatusAsync(ProbeAsync(client, HttpMethod.Post, "/api/v1/animais", tokenA,
+            new { especieId = Guid.NewGuid(), sexo = 2, escopo = 1 }), HttpStatusCode.NotFound);
+        await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Post, "/api/v1/especies", tokenA, initial));
+        var retries = await Task.WhenAll(
+            ReadJsonAsync(ProbeAsync(client, HttpMethod.Put, initialSpecies, tokenA, initial)),
+            ReadJsonAsync(ProbeAsync(client, HttpMethod.Put, initialSpecies, tokenA,
+                new { nomeComum = "  ave   sintética  ", ovipara = true })));
+        var speciesId = retries[0].GetProperty("id").GetGuid();
+        Assert.Equal(speciesId, retries[1].GetProperty("id").GetGuid());
+        await AssertStatusAsync(ProbeAsync(client, HttpMethod.Put, initialSpecies, tokenA,
+            new { nomeComum = "Outra espécie", ovipara = false }), HttpStatusCode.Conflict);
+        await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Patch,
+            $"/api/v1/especies/{speciesId}/ativo", tokenA, new { ativo = false }));
+
+        var (animalId, imageId) = await CreateWithImageAsync(tokenA, speciesId, "Animal piloto A", MagickColors.Red);
+        var animal = $"/api/v1/animais/{animalId}";
+        var image = animal + $"/imagens/{imageId}/conteudo";
+        var pixelsA = await ReadPngPairAsync(tokenA, image);
         await AssertStatusAsync(SetLicense(a, false, selfA.Revision, platformToken), HttpStatusCode.Conflict);
         await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Get, finance, tokenA));
         await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Get, "/api/v1/pessoas", tokenA));
@@ -118,7 +141,7 @@ public sealed partial class AccountEnrollmentApiTests
             await AssertStatusAsync(ProbeAsync(client, HttpMethod.Get, "/api/v1" + id, tokenA), HttpStatusCode.OK);
         await AssertStatusAsync(ProbeAsync(client, HttpMethod.Get, "/api/v1/animais", tokenA), HttpStatusCode.OK);
 
-        object AnimalUpdate(string name) => new { codigoInterno = "SYN-597", nome = name, especieId = speciesId, sexo = 2, escopo = 1 };
+        object AnimalUpdate(string name) => new { codigoInterno = "SYN-599", nome = name, especieId = speciesId, sexo = 2, escopo = 1 };
         await AssertStatusAsync(ProbeAsync(client, HttpMethod.Put, animal, tokenA, AnimalUpdate("Animal piloto A editado")), HttpStatusCode.OK);
         Assert.Equal("Animal piloto A editado", (await ReadJsonAsync(ProbeAsync(client, HttpMethod.Get, animal, tokenA))).GetProperty("nome").GetString());
 
@@ -136,14 +159,35 @@ public sealed partial class AccountEnrollmentApiTests
         await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Get, image, tokenB));
         await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Post, resolve, tokenB, new { token = qr }));
 
-        // Both grants are valid. Equal resource IDs still address different accounts.
         await AssertStatusAsync(SetLicense(b, true, selfB.Revision, platformToken), HttpStatusCode.OK);
-        Assert.Equal("Animal piloto B", (await ReadJsonAsync(ProbeAsync(client, HttpMethod.Get, animal, tokenB))).GetProperty("nome").GetString());
+        Assert.Equal(0, (await ReadJsonAsync(ProbeAsync(client, HttpMethod.Get, "/api/v1/especies", tokenB)))
+            .GetProperty("totalItems").GetInt32());
+        var speciesB = (await ReadJsonAsync(ProbeAsync(client, HttpMethod.Put, initialSpecies, tokenB, initial)))
+            .GetProperty("id").GetGuid();
+        Assert.NotEqual(speciesId, speciesB);
+        var (animalB, imageB) = await CreateWithImageAsync(tokenB, speciesB, "Animal piloto B", MagickColors.Blue);
+        await AssertStatusAsync(ProbeAsync(client, HttpMethod.Get, animal, tokenB), HttpStatusCode.NotFound);
         await AssertStatusAsync(ProbeAsync(client, HttpMethod.Post, resolve, tokenB, new { token = qr }), HttpStatusCode.NotFound);
-        foreach (var (version, index) in new[] { ("visualizacao", 0), ("miniatura", 1) })
+        var pixelsB = await ReadPngPairAsync(tokenB, $"/api/v1/animais/{animalB}/imagens/{imageB}/conteudo");
+        Assert.False(pixelsA[0].SequenceEqual(pixelsB[0]));
+
+        CatalogBinding? legacy = null;
+        const string legacyEmail = "legacy-test@example.test";
+        if (recoveryManifest is not null)
         {
-            await AssertPngAsync(tokenA, version, pixelsA[index]);
-            await AssertPngAsync(tokenB, version, pixelsB[index]);
+            legacy = await EnrollPilotAsync(client, paths, server, platformToken, legacyEmail);
+            // Reproduce the persisted state of an account that was active before the pilot migration.
+            await catalog.Accounts.Where(row => row.Id == legacy.AccountId)
+                .ExecuteUpdateAsync(change => change.SetProperty(row => row.LicenseCohort, LicenseCohort.Compatibility));
+            await using var erp = Erp(server.ConnectionString);
+            await File.WriteAllTextAsync(recoveryManifest, JsonSerializer.Serialize(new
+            {
+                server.Port, operatorId, settings,
+                catalogMigrations = catalog.Database.GetMigrations(),
+                erpMigrations = erp.Database.GetMigrations(),
+                accounts = new[] { a, b, legacy }.Select(row => new { row.AccountId, row.Id, row.DatabaseName }),
+            }));
+            await WaitForFileAsync(recoveryManifest + ".captured");
         }
 
         var revokes = await Task.WhenAll(
@@ -164,7 +208,8 @@ public sealed partial class AccountEnrollmentApiTests
         await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Post, resolve, tokenA, new { token = qr }));
         Assert.Equal("revoked", (await ReadLicenseAsync(ProbeAsync(client, HttpMethod.Get, LicensePath, tokenA))).Status);
         await AssertStatusAsync(ProbeAsync(client, HttpMethod.Get, "/api/v1/auth/me", tokenA), HttpStatusCode.OK);
-        await AssertStatusAsync(ProbeAsync(client, HttpMethod.Get, animal, tokenB), HttpStatusCode.OK);
+        await AssertStatusAsync(ProbeAsync(client, HttpMethod.Get, $"/api/v1/animais/{animalB}", tokenB), HttpStatusCode.OK);
+        await AssertLicenseDeniedAsync(ProbeAsync(client, HttpMethod.Put, initialSpecies, tokenA, initial));
 
         var audit = await catalog.LicenseAudits.AsNoTracking().Where(row => row.AccountId == a.AccountId)
             .OrderBy(row => row.Revision).ThenBy(row => row.Result).Select(row => new { row.OperatorId, row.Revision, row.Result, row.OccurredAtUtc })
@@ -177,11 +222,78 @@ public sealed partial class AccountEnrollmentApiTests
             Assert.NotEqual(default, row.OccurredAtUtc);
         });
 
+        if (recoveryManifest is not null)
+        {
+            var current = await catalog.Accounts.AsNoTracking().ToDictionaryAsync(row => row.Id);
+            await File.WriteAllTextAsync(recoveryManifest + ".reviewed", JsonSerializer.Serialize(
+                new[] { a, b, legacy! }.ToDictionary(row => row.AccountId, row =>
+                {
+                    var account = current[row.AccountId];
+                    return new
+                    {
+                        bindingId = row.Id, state = (int)account.State, generation = account.AccessGeneration,
+                        allowLogin = true, resumeReservation = false,
+                        license = new { cohort = (int)account.LicenseCohort, catalogRevision = account.LicenseCatalogRevision,
+                            revision = account.LicenseRevision, animalsGranted = account.AnimalsGranted },
+                    };
+                })));
+            await WaitForFileAsync(recoveryManifest + ".destinations");
+            var destinations = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string>>>(
+                await File.ReadAllTextAsync(recoveryManifest + ".destinations"))!;
+            foreach (var (mode, overrides) in destinations)
+            {
+                using var recovered = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+                {
+                    builder.UseEnvironment("Testing");
+                    foreach (var group in settings.Concat(overrides).ToLookup(entry => entry.Key))
+                        builder.UseSetting(group.Key, group.Last().Value);
+                });
+                using var api = recovered.CreateClient(new WebApplicationFactoryClientOptions
+                {
+                    BaseAddress = new Uri("https://localhost"), HandleCookies = false,
+                });
+                await AssertStatusAsync(ProbeAsync(api, HttpMethod.Get, LicensePath, tokenA), HttpStatusCode.Unauthorized);
+                await AssertStatusAsync(ProbeAsync(api, HttpMethod.Get, LicensePath, tokenB), HttpStatusCode.Unauthorized);
+                if (mode is "full" or "revoked")
+                {
+                    var fresh = await ReadAccessTokenAsync(await SignInAsync(api, PilotA));
+                    var license = await ReadLicenseAsync(ProbeAsync(api, HttpMethod.Get, LicensePath, fresh));
+                    Assert.Equal("revoked", license.Status);
+                    Assert.Equal(revokes[0].Revision, license.Revision);
+                    foreach (var path in new[] { animal, image, image + "?versao=miniatura", animal + "/qr" })
+                        await AssertLicenseDeniedAsync(ProbeAsync(api, HttpMethod.Get, path, fresh));
+                    await AssertLicenseDeniedAsync(ProbeAsync(api, HttpMethod.Put, animal, fresh, AnimalUpdate("Bloqueado")));
+                    await AssertLicenseDeniedAsync(ProbeAsync(api, HttpMethod.Post, resolve, fresh, new { token = qr }));
+                }
+                if (mode is "full" or "licensed")
+                {
+                    var fresh = await ReadAccessTokenAsync(await SignInAsync(api, PilotB));
+                    var path = $"/api/v1/animais/{animalB}";
+                    Assert.Equal("active", (await ReadLicenseAsync(ProbeAsync(api, HttpMethod.Get, LicensePath, fresh))).Status);
+                    var recoveredQr = (await ReadJsonAsync(ProbeAsync(api, HttpMethod.Get, path + "/qr", fresh))).GetProperty("token").GetString();
+                    Assert.Equal(animalB, (await ReadJsonAsync(ProbeAsync(api, HttpMethod.Post, resolve, fresh, new { token = recoveredQr })))
+                        .GetProperty("animalId").GetGuid());
+                    await ReadPngPairAsync(fresh, path + $"/imagens/{imageB}/conteudo", api, pixelsB);
+                }
+                if (mode is "full" or "legacy")
+                {
+                    var fresh = await ReadAccessTokenAsync(await SignInAsync(api, legacyEmail));
+                    Assert.Equal("compatibility", (await ReadLicenseAsync(ProbeAsync(api, HttpMethod.Get, LicensePath, fresh))).Status);
+                    await AssertStatusAsync(ProbeAsync(api, HttpMethod.Get, "/api/v1/pessoas", fresh), HttpStatusCode.OK);
+                }
+                await AssertStatusAsync(api.PostAsJsonAsync("/api/v1/platform/auth/login",
+                    new { userName = PilotOperator, password = SyntheticPassword }), HttpStatusCode.Unauthorized);
+            }
+            await File.WriteAllTextAsync(recoveryManifest + ".verified", "OK");
+        }
+
         if (browserManifest is not null && browserApiDll is not null)
         {
             await AssertStatusAsync(SetLicense(a, true, revokes[0].Revision, platformToken), HttpStatusCode.OK);
             var licenseB = await ReadLicenseAsync(ProbeAsync(client, HttpMethod.Get, LicensePath, tokenB));
             await AssertStatusAsync(SetLicense(b, false, licenseB.Revision, platformToken), HttpStatusCode.OK);
+            var empty = await EnrollPilotAsync(client, paths, server, platformToken, "pilot-empty@example.test");
+            await AssertStatusAsync(SetLicense(empty, true, 1, platformToken), HttpStatusCode.OK);
             await RunPilotBrowserAsync(settings, browserManifest, browserApiDll, animalId, imageId);
         }
 
@@ -190,42 +302,47 @@ public sealed partial class AccountEnrollmentApiTests
             ProbeAsync(client, HttpMethod.Put, $"{PlatformAccounts}/{binding.AccountId}/license/animais",
                 token, new { granted, expectedRevision }, origin);
 
-        async Task AssertPngAsync(string token, string version, byte[] expected)
+        static async Task WaitForFileAsync(string path)
         {
-            using var response = await ProbeAsync(client, HttpMethod.Get, image + "?versao=" + version, token);
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            Assert.Equal("image/png", response.Content.Headers.ContentType?.MediaType);
-            Assert.True(response.Headers.CacheControl?.NoStore);
-            Assert.Equal(expected, await response.Content.ReadAsByteArrayAsync());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(12));
+            while (!File.Exists(path))
+                await Task.Delay(200, deadline.Token);
         }
 
-        async Task<byte[][]> SeedPilotAnimalAsync(CatalogBinding binding, string name, IMagickColor<byte> color)
+        async Task<byte[][]> ReadPngPairAsync(string token, string path, HttpClient? api = null, byte[][]? expected = null)
         {
-            await VerifyHistoryAsync(server, binding);
-            await using var scope = app.Services.CreateAsyncScope();
-            var account = await catalog.Accounts.AsNoTracking().SingleAsync(row => row.Id == binding.AccountId);
-            var destination = await scope.ServiceProvider.GetRequiredService<IAccountDestinationVerifier>()
-                .VerifyAsync(account, binding, default);
-            var root = Path.Combine(paths.VolumeGate, binding.VolumeRef);
-            Assert.Equal(root, destination.PrivateRoot);
-            Assert.Equal(binding.VolumeId.ToString("D"), File.ReadAllText(Path.Combine(root, PrivateVolume.MarkerName)));
-            using var full = new MagickImage(color, 24, 24);
-            using var small = new MagickImage(color, 12, 12);
-            var png = full.ToByteArray(MagickFormat.Png);
-            var thumb = small.ToByteArray(MagickFormat.Png);
-            await File.WriteAllBytesAsync(Path.Combine(root, original), png);
-            await File.WriteAllBytesAsync(Path.Combine(root, thumbnail), thumb);
-            await using var db = new GenSWDbContext(destination.DatabaseOptions);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO "Especies" ("Id","NomeComum","Ovipara","Ativo","CreatedAtUtc","UpdatedAtUtc")
-                    VALUES ({speciesId},'Ave sintética',true,true,now(),now());
-                INSERT INTO "Animais" ("Id","CodigoInterno","Nome","EspecieId","Sexo","Escopo","Ativo","CreatedAtUtc","UpdatedAtUtc")
-                    VALUES ({animalId},'SYN-597',{name},{speciesId},2,1,true,now(),now());
-                INSERT INTO "ImagensAnimal" ("Id","AnimalId","ArquivoKey","MiniaturaKey","Legenda","Ordem","Ativa",
-                    "Representativa","Mime","Largura","Altura","TamanhoBytes","CreatedAtUtc","UpdatedAtUtc")
-                    VALUES ({imageId},{animalId},{original},{thumbnail},'Foto sintética',0,true,true,'image/png',24,24,{png.Length},now(),now());
-                """);
-            return [png, thumb];
+            var pixels = new List<byte[]>();
+            foreach (var version in new[] { "visualizacao", "miniatura" })
+            {
+                using var response = await ProbeAsync(api ?? client, HttpMethod.Get, path + "?versao=" + version, token);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                Assert.Equal("image/png", response.Content.Headers.ContentType?.MediaType);
+                Assert.True(response.Headers.CacheControl?.NoStore);
+                var png = await response.Content.ReadAsByteArrayAsync();
+                using var decoded = new MagickImage(png);
+                Assert.Equal(MagickFormat.Png, decoded.Format);
+                if (expected is not null) Assert.Equal(expected[pixels.Count], png);
+                pixels.Add(png);
+            }
+            return pixels.ToArray();
+        }
+
+        async Task<(Guid AnimalId, Guid ImageId)> CreateWithImageAsync(string token, Guid species, string name, IMagickColor<byte> color)
+        {
+            using var created = await ProbeAsync(client, HttpMethod.Post, "/api/v1/animais", token,
+                new { codigoInterno = "SYN-599", nome = name, especieId = species, sexo = 2, escopo = 1 });
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            using var picture = new MagickImage(color, 480, 320);
+            using var form = new MultipartFormDataContent();
+            using var png = new ByteArrayContent(picture.ToByteArray(MagickFormat.Png));
+            png.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+            form.Add(png, "arquivo", "synthetic.png");
+            using var upload = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/animais/{id}/imagens") { Content = form };
+            upload.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var uploaded = await client.SendAsync(upload);
+            Assert.Equal(HttpStatusCode.Created, uploaded.StatusCode);
+            return (id, (await uploaded.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
         }
     }
 
@@ -246,7 +363,8 @@ public sealed partial class AccountEnrollmentApiTests
         var adoption = await AddOldAccountAsync(CatalogAccountState.Pending, enrollment: false);
         var sql = migrator.GenerateScript(previous, target, MigrationsSqlGenerationOptions.Idempotent);
         await catalog.Database.ExecuteSqlRawAsync(sql);
-        Assert.Equal(catalog.Database.GetMigrations(), await catalog.Database.GetAppliedMigrationsAsync());
+        Assert.Equal(catalog.Database.GetMigrations().TakeWhile(id => id != target).Append(target),
+            await catalog.Database.GetAppliedMigrationsAsync());
         var accounts = await catalog.Accounts.AsNoTracking().ToDictionaryAsync(row => row.Id);
         Assert.Equal("compatibility", AccountLicense.From(accounts[published]).Status);
         Assert.Equal("compatibility", AccountLicense.From(accounts[adoption]).Status);
@@ -255,6 +373,7 @@ public sealed partial class AccountEnrollmentApiTests
         await catalog.Accounts.Where(row => row.Id == provisioning)
             .ExecuteUpdateAsync(update => update.SetProperty(row => row.AnimalsGranted, true).SetProperty(row => row.LicenseRevision, 2));
         await catalog.Database.ExecuteSqlRawAsync(sql);
+        await migrator.MigrateAsync();
         Assert.Equal(catalog.Database.GetMigrations(), await catalog.Database.GetAppliedMigrationsAsync());
         var retained = await catalog.Accounts.AsNoTracking().SingleAsync(row => row.Id == provisioning);
         Assert.Equal("active", AccountLicense.From(retained).Status);
@@ -396,7 +515,8 @@ public sealed partial class AccountEnrollmentApiTests
             });
             await File.WriteAllTextAsync(manifest, JsonSerializer.Serialize(new
             {
-                apiUrl, animalId, imageId, accountA = PilotA, accountB = PilotB, operatorLogin = PilotOperator, password = SyntheticPassword,
+                apiUrl, animalId, imageId, accountA = PilotA, accountB = PilotB, emptyAccount = "pilot-empty@example.test",
+                operatorLogin = PilotOperator, password = SyntheticPassword,
             }));
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(7));
             while (!File.Exists(manifest + ".done"))
