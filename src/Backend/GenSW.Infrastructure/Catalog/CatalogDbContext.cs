@@ -14,6 +14,8 @@ public sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options)
     public DbSet<CatalogInitialOperator> InitialOperators => Set<CatalogInitialOperator>();
     public DbSet<CatalogEnrollment> Enrollments => Set<CatalogEnrollment>();
 
+    public DbSet<CatalogLicenseAudit> LicenseAudits => Set<CatalogLicenseAudit>();
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
@@ -33,11 +35,21 @@ public sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options)
             account.ToTable("CatalogAccounts", table =>
             {
                 table.HasCheckConstraint("CK_CatalogAccounts_State", "\"State\" BETWEEN 1 AND 4");
+                table.HasCheckConstraint("CK_CatalogAccounts_License",
+                    """ "LicenseCohort" IN (1, 2) AND "LicenseCatalogRevision" > 0 AND "LicenseRevision" > 0 AND ("LicenseCohort" = 2 OR NOT "AnimalsGranted") """);
                 table.HasCheckConstraint("CK_CatalogAccounts_Generation", "\"AccessGeneration\" > 0");
             });
             account.HasIndex(row => row.SubjectId).IsUnique();
             account.HasOne<CatalogUser>().WithMany().HasForeignKey(row => row.SubjectId).OnDelete(DeleteBehavior.Restrict);
             account.HasAlternateKey(row => new { row.Id, row.SubjectId });
+        });
+
+        builder.Entity<CatalogLicenseAudit>(audit =>
+        {
+            audit.ToTable("CatalogLicenseAudits");
+            audit.HasOne<CatalogAccount>().WithMany().HasForeignKey(row => row.AccountId).OnDelete(DeleteBehavior.Restrict);
+            audit.HasOne<CatalogUser>().WithMany().HasForeignKey(row => row.OperatorId).OnDelete(DeleteBehavior.Restrict);
+            audit.HasIndex(row => new { row.AccountId, row.OccurredAtUtc });
         });
 
         builder.Entity<CatalogBinding>(binding =>

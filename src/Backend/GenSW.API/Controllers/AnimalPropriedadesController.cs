@@ -1,3 +1,4 @@
+using GenSW.API.Authentication;
 using GenSW.API.Contracts.Properties;
 using GenSW.Application.Properties;
 using Microsoft.AspNetCore.Authorization;
@@ -5,6 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace GenSW.API.Controllers;
 
+[AnimalsModule]
 [ApiController, Authorize, AnimalEvolution, Route("api/v1/animais/{animalId:guid}")]
 public sealed class AnimalPropriedadesController(PropriedadeService service) : ControllerBase
 {

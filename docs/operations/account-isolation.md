@@ -37,3 +37,25 @@ A configuração da autoinscrição e a operação das reservas estão no [runbo
 | Verificar os dois destinos | Execute `AccountIsolationApiTests` e `AccountJobIsolationTests` com PostgreSQL efêmero. Para validar a UI, use a opção de manifesto de `AccountIsolationApiTests`, credenciais sintéticas e dois perfis com os mesmos IDs de animais e imagens. O script de teste encerra o Kestrel quando recebe o sinal de conclusão. |
 
 O processo de otimização recebe somente o modelo numérico. A integração da #583 deve exercitar a execução em Linux com o isolamento de processo e de rede do solver instalado, além de validar os papéis do PostgreSQL, os bloqueios de volume e a rotatividade dos segredos no host de ensaio. A adoção e o corte da base existente seguem nas #584 e #585.
+
+## Licença piloto de Animais (#597)
+
+`GET /api/v1/auth/license` informa a licença efetiva da própria sessão ERP. O status é `compatibility`, `pending`, `active`, `revoked` ou `unavailable`. A resposta também traz os módulos liberados e as revisões do catálogo e da concessão. O módulo piloto usa o ID de navegação `animais`.
+
+| Operação de plataforma | Interface |
+| --- | --- |
+| Localizar conta pelo login exato (e-mail no convite) | `POST /api/v1/platform/accounts/license/lookup` com `{"userName":"piloto@example.test"}`. |
+| Consultar pelo ID da conta | `GET /api/v1/platform/accounts/{id}/license`. |
+| Conceder ou revogar Animais | `PUT /api/v1/platform/accounts/{id}/license/animais` com `{"granted":true,"expectedRevision":1}`. Para revogar, use `false` e a revisão atual. |
+
+Use a sessão de plataforma com a política `ManageAccountsPolicy`. As operações com POST e PUT validam a origem. Uma repetição da última alteração retorna o estado já aplicado. Uma revisão desatualizada em conflito recebe `409 licenca_revisao_desatualizada` com a revisão atual. A gravação da concessão e a trilha `CatalogLicenseAudits` compartilham a transação e o bloqueio da conta. A auditoria identifica conta, operador, revisões, decisão desejada, horário UTC e resultado. A consulta do operador é registrada no log da plataforma.
+
+O servidor verifica a licença depois de resolver a conta e continua aplicando as permissões de cada operação. Animais cobre ficha, identificação, registros, filiação e genealogia, pesagens, posturas, vínculo físico, PNG de Animais e emissão e resolução de QR. Para a lista, o formulário e a ficha, o módulo autoriza apenas a listagem de Espécies, Raças e Variedades, o detalhe de Espécie e a listagem de Propriedades usada na transferência. A administração dessas referências, as fotos de Variedades, Reprodução, Financeiro e os demais módulos seguem bloqueados no piloto. Uma sessão inválida recebe `401`. Uma sessão válida sem licença para a operação recebe `403 licenca_acesso_negado`.
+
+### Transição do catálogo
+
+A migration `20261207222117_PilotAccountLicense` altera somente o catálogo central. Em uma aplicação futura autorizada, pause as versões antigas da API e o worker de inscrição durante o corte. Revise o SQL e confira o histórico até `20261128183835_AccountEnrollment`. Verifique a permissão de inserção da credencial de runtime do catálogo em `CatalogLicenseAudits` antes de reabrir a aplicação.
+
+Identifique as reservas de inscrição pelo vínculo de `CatalogEnrollments.AccountId` com `CatalogAccounts.Id`, usando o estado da conta como fonte de publicação. A migration marca as reservas de inscrição com conta `Pending` como piloto sem concessão. Uma conta publicada mantém compatibilidade mesmo se o worker ainda estiver atualizando a etapa de provisionamento. Reservas de adoção sem inscrição também mantêm compatibilidade. Após atualizar o catálogo, confira essa classificação e retome as reservas pendentes pelo worker com seus IDs originais. Inscrições ainda aguardando confirmação criam conta piloto sem concessão quando confirmadas na nova versão. A conta pode concluir o provisionamento e consultar sua licença assim que o destino for publicado.
+
+A inspeção dos PNGs no ensaio usa a raiz privada verificada do vínculo, resolvida por `EnrollmentProvisioning__VolumeRoot` nas contas provisionadas ou por `AccountVolumes__<referência>` nas contas configuradas. Os dois arquivos ficam diretamente nessa raiz. O armazenamento da API ERP usa o escopo da conta para a raiz e o marcador do volume.

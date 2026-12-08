@@ -70,7 +70,7 @@ function OffspringList({ cycle, listPath }: { cycle?: string; listPath: string }
           <td className="p-3">{item.origem === 1 ? 'Nascimento' : 'Eclosão'} — {item.data}</td>
           <td className="p-3">{item.quantidade}{item.tipoRegistro === 2 ? ` (${item.quantidadeDesdobrada} desdobrada)` : ''}</td>
           <td className="p-3">{item.animalId ? <Link className={actionClass} to={`/animais/${item.animalId}`}>Animal resultante</Link> : '—'}</td>
-          <td className="p-3"><div className="flex gap-3"><Link className={actionClass} state={listState} to={`/proles/${item.id}`}>Visualizar</Link><Link className={actionClass} state={listState} to={`/proles/${item.id}/editar`}>Editar</Link></div></td>
+          <td className="p-3"><div className="flex gap-3"><Link data-record-view className={actionClass} state={listState} to={`/proles/${item.id}`}>Visualizar</Link><Link className={actionClass} state={listState} to={`/proles/${item.id}/editar`}>Editar</Link></div></td>
         </tr>)}</tbody></table>
       </TableRegion> : null}
       <nav aria-label="Paginação de proles" className="flex flex-wrap items-center justify-between gap-4 border-t px-4 py-4 text-sm text-slate-600">

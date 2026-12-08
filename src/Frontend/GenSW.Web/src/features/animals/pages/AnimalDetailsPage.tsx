@@ -46,6 +46,7 @@ function AnimalDetailsContent({ animal, retry }: { animal: Animal; retry: () => 
       <DetailStatus active={animal.ativo} />
     </div>}
     actions={<>
+      <Link className="button-secondary" to={`${path}/ficha-campo`} state={returnState}>Ficha de campo e QR Code</Link>
       <Link className="button-secondary" to={`/animais/comparar?animalId=${encodeURIComponent(animal.id)}`} state={returnState}>Comparar aves</Link>
       <Link className="button-primary" to={`${path}/editar`} state={recordEditState(returnState, '/animais', path)}>Editar</Link>
     </>}

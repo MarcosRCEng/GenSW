@@ -23,7 +23,7 @@ using Xunit;
 
 namespace GenSW.API.Tests;
 
-public sealed class AccountEnrollmentApiTests
+public sealed partial class AccountEnrollmentApiTests
 {
     private const string Enrollment = "/api/v1/enrollment";
     private const string Login = "/api/v1/auth/login";

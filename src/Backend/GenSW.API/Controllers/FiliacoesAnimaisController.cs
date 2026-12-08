@@ -1,9 +1,11 @@
+using GenSW.API.Authentication;
 using GenSW.API.Contracts.AnimalFiliations;
 using GenSW.Application.Animals;
 using GenSW.Application.Animals.Filiacoes;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 namespace GenSW.API.Controllers;
+[AnimalsModule]
 [ApiController,Authorize,Route("api/v1/animais/{animalId:guid}")]
 public sealed class FiliacoesAnimaisController(IFiliacaoAnimalService service):ControllerBase
 {

@@ -202,7 +202,7 @@ export function AnimalIdentificationsPanel({ animalId, readOnly = false }: Anima
                   <td className="px-3 py-3">{displayDate(item.dataAplicacao)}</td>
                   <td className="px-3 py-3">{item.ativo ? <><span>Ativa</span>{item.principal ? <span className="ml-2 rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-800">Principal</span> : null}</> : <span className="rounded-full bg-slate-200 px-2 py-1 text-xs font-semibold">Histórico (inativa)</span>}</td>
                   <td className="px-3 py-3"><div className="flex flex-wrap gap-2">
-                    <Link className={secondaryButton} state={parentReturnState(location.state, parentPath, { section: 'identificacoes', page: pageNumber })} to={`/animais/${animalId}/identificacoes/${item.id}`}>Visualizar</Link>
+                    <Link data-record-view className={secondaryButton} state={parentReturnState(location.state, parentPath, { section: 'identificacoes', page: pageNumber })} to={`/animais/${animalId}/identificacoes/${item.id}`}>Visualizar</Link>
                     {!readOnly && <>
                     <button className={secondaryButton} disabled={anyPending} onClick={() => confirmDiscard(() => { setDirty(false); openMetadata(item) })} type="button">Editar metadados</button>
                     {item.ativo ? <button className={secondaryButton} disabled={anyPending} onClick={() => void runMutation(item.id, () => setAnimalIdentificationPrincipal(animalId, item.id, !item.principal))} type="button">{item.principal ? 'Remover principal' : 'Definir como principal'}</button> : null}

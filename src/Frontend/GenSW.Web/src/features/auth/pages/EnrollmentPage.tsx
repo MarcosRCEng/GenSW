@@ -266,9 +266,15 @@ function EnrollmentJourney({ invitation }: { invitation: string | null }) {
 
       {error && <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{error}</p>}
 
-      {state !== 'active' && (
-        <Link className={`${linkStyle} mt-6 inline-block text-sm`} to="/login">Voltar ao login</Link>
-      )}
+      <div className="mt-6 flex flex-wrap gap-x-4 gap-y-2 text-sm">
+        {state !== 'active' && <Link className={linkStyle} to="/login">Voltar ao login</Link>}
+        <Link
+          className={linkStyle}
+          to={{ pathname: '/conhecer', hash: !enrollment && invitation ? `#${new URLSearchParams({ convite: invitation })}` : undefined }}
+        >
+          Ver demonstração e planos
+        </Link>
+      </div>
     </>
   )
 }

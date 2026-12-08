@@ -19,6 +19,10 @@ vi.mock('../services/authService', () => ({
   subscribeToSessionInvalidation: vi.fn(),
 }))
 
+vi.mock('../services/licenseService', () => ({
+  getAccountLicense: async () => ({ accountId: 'pilot', catalogRevision: 1, revision: 1, status: 'pending', modules: [] }),
+}))
+
 const currentUser: CurrentUser = {
   userId: 'b7f14f7b-a8ff-499e-885f-a62c693de76c',
   subjectId: 'b7f14f7b-a8ff-499e-885f-a62c693de76c',

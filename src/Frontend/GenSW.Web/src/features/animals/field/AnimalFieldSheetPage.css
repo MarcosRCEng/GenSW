@@ -1,0 +1,103 @@
+.animal-field-sheet {
+  padding: clamp(1rem, 3vw, 2rem);
+  border: 1px solid #cbd5e1;
+  border-radius: 0.75rem;
+  color: #0f172a;
+  background: #fff;
+}
+
+.animal-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.animal-field-brand {
+  color: #047857;
+  font-weight: 700;
+}
+
+.animal-field-header h2 {
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+
+.animal-field-animal {
+  margin-top: 0.5rem;
+  font-weight: 600;
+}
+
+.animal-field-header a {
+  flex: 0 0 clamp(8rem, 36vw, 10rem);
+}
+
+.animal-field-header img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.animal-field-instructions, .animal-field-footer {
+  margin-block: 1rem;
+  font-size: 0.875rem;
+}
+
+.animal-field-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 0.75rem;
+}
+
+.animal-field-table th, .animal-field-table td {
+  border: 1px solid #64748b;
+  padding: 0.35rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.animal-field-table th:last-child {
+  width: 42%;
+}
+
+.animal-field-table td {
+  height: 2rem;
+}
+
+@media screen and (max-width: 640px) {
+  .animal-field-table th:first-child { width: 25%; }
+  .animal-field-table th:last-child { width: 37%; }
+}
+
+@media print {
+  body:has(.animal-field-sheet) :is(.app-skip-link, .app-rail, .app-modules, .app-topbar, .animal-field-tools, .app-content main header:not(.animal-field-header)) {
+    display: none !important;
+  }
+
+  body:has(.animal-field-sheet) :is(.app-shell, .app-workspace, .app-content, .app-content main) {
+    display: block;
+    min-height: 0;
+    height: auto;
+    overflow: visible;
+    margin: 0;
+    padding: 0;
+    color: #000;
+    background: #fff;
+  }
+
+  .animal-field-sheet {
+    padding: 10mm 12mm;
+    border: 0;
+    break-inside: avoid;
+  }
+
+  .animal-field-header a {
+    flex-basis: 36mm;
+  }
+
+  .animal-field-table td {
+    height: 11mm;
+  }
+}

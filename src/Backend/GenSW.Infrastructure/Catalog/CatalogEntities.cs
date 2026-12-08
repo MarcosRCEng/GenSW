@@ -23,6 +23,10 @@ public sealed class CatalogAccount
     public bool Confirmed { get; set; }
     public CatalogAccountState State { get; set; } = CatalogAccountState.Pending;
     public long AccessGeneration { get; set; } = 1;
+    public LicenseCohort LicenseCohort { get; set; } = LicenseCohort.Pilot;
+    public int LicenseCatalogRevision { get; set; } = AccountLicense.PilotCatalogRevision;
+    public long LicenseRevision { get; set; } = 1;
+    public bool AnimalsGranted { get; set; }
 }
 
 public sealed class CatalogBinding

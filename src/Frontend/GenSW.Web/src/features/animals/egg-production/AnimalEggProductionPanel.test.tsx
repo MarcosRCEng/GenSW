@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryRouter, Link, MemoryRouter, RouterProvider } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { httpRequest } from '../../../shared/http/httpClient'
 import { HttpError } from '../../../shared/http/httpErrors'
+import { UnsavedChangesProvider } from '../../../shared/navigation/UnsavedChangesProvider'
 import { AnimalEggProductionPanel } from './AnimalEggProductionPanel'
 
 vi.mock('../../../shared/http/httpClient', () => ({ httpRequest: vi.fn() }))
@@ -10,6 +11,76 @@ vi.mock('../../../shared/http/httpClient', () => ({ httpRequest: vi.fn() }))
 const entry = { id: 'egg-1', dataPostura: '2026-11-15', pesoGramas: 12.5, observacao: 'Registro acidental' }
 const page = (items = [entry], currentPage = 1, totalPages = 1, totalItems = items.length) => ({ items, page: currentPage, totalPages, totalItems, metricas: { totalLancamentos: totalItems, pesoMedioGramas: 12.5, pesoMinimoGramas: 12.5, pesoMaximoGramas: 12.5, pesoPadraoGramas: null, diasAtePesoPadrao: null } })
 const show = (readOnly = false) => render(<MemoryRouter><AnimalEggProductionPanel animalId="animal-1" readOnly={readOnly} /></MemoryRouter>)
+
+describe('Foto de ficha de campo', () => {
+  const createPreview = vi.fn()
+  const releasePreview = vi.fn()
+
+  beforeEach(() => {
+    vi.mocked(httpRequest).mockReset().mockResolvedValue(page())
+    createPreview.mockReset().mockReturnValueOnce('blob:ficha-1').mockReturnValueOnce('blob:ficha-2')
+    releasePreview.mockClear()
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createPreview
+      static revokeObjectURL = releasePreview
+    })
+  })
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('abre foto local, permite substituir ou remover e envia só os campos digitados', async () => {
+    show()
+    await screen.findByText('Registro acidental')
+    fireEvent.click(screen.getByText('Conferir ficha de campo por foto'))
+    const camera = screen.getByLabelText('Tirar foto')
+    const picker = screen.getByLabelText('Escolher imagem')
+    expect(camera).toHaveAttribute('capture', 'environment')
+    expect(picker).not.toHaveAttribute('capture')
+    const original = new File(['imagem'], 'ficha.jpg', { type: 'image/jpeg' })
+    fireEvent.change(camera, { target: { files: [original] } })
+    expect(screen.getByRole('img', { name: 'Foto da ficha de campo' })).toHaveAttribute('src', 'blob:ficha-1')
+    expect(httpRequest).toHaveBeenCalledTimes(1)
+    fireEvent.change(picker, { target: { files: [new File(['página'], 'ficha.pdf', { type: 'application/pdf' })] } })
+    expect(screen.getByRole('alert')).toHaveTextContent('Selecione uma foto em JPEG, PNG ou WebP.')
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:ficha-1')
+    fireEvent.change(picker, { target: { files: [new File(['imagem'], 'ficha.webp', { type: 'image/webp' })] } })
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:ficha-2')
+    expect(releasePreview).toHaveBeenCalledWith('blob:ficha-1')
+    fireEvent.change(screen.getByLabelText('Data da postura'), { target: { value: '2026-11-15' } })
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Peso em gramas' }), { target: { value: '6.6' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Adicionar' }))
+    await waitFor(() => expect(httpRequest).toHaveBeenCalledWith('/animais/animal-1/producoes-ovos', {
+      method: 'POST', authenticated: true, body: { dataPostura: '2026-11-15', pesoGramas: 6.6, observacao: null },
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remover foto' }))
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+    expect(releasePreview).toHaveBeenCalledWith('blob:ficha-2')
+    expect(picker).toHaveFocus()
+  })
+
+  it('preserva o aviso de rascunho para os campos do formulário e libera a foto ao sair', async () => {
+    const router = createMemoryRouter([
+      { path: '/', element: <UnsavedChangesProvider><AnimalEggProductionPanel animalId="animal-1" /><Link to="/sair">Sair do cadastro</Link></UnsavedChangesProvider> },
+      { path: '/sair', element: <h1>Lista de animais</h1> },
+    ])
+    render(<RouterProvider router={router} />)
+    await screen.findByText('Registro acidental')
+    fireEvent.click(screen.getByText('Conferir ficha de campo por foto'))
+    fireEvent.change(screen.getByLabelText('Escolher imagem'), { target: { files: [new File(['imagem'], 'ficha.png', { type: 'image/png' })] } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Observação' }), { target: { value: 'Rascunho' } })
+    fireEvent.click(screen.getByRole('link', { name: 'Sair do cadastro' }))
+    const warning = await screen.findByRole('dialog', { name: 'Descartar alterações?' })
+    fireEvent.click(within(warning).getByRole('button', { name: 'Descartar e sair' }))
+    expect(await screen.findByRole('heading', { name: 'Lista de animais' })).toBeInTheDocument()
+    expect(releasePreview).toHaveBeenCalledWith('blob:ficha-1')
+  })
+
+  it('exibe a conferência apenas na ficha editável', async () => {
+    show(true)
+    expect(await screen.findByText('Registro acidental')).toBeInTheDocument()
+    expect(screen.queryByText('Conferir ficha de campo por foto')).not.toBeInTheDocument()
+  })
+})
 
 describe('Exclusão de postura', () => {
   beforeEach(() => vi.mocked(httpRequest).mockReset())

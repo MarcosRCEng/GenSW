@@ -1,3 +1,4 @@
+using GenSW.API.Authentication;
 using GenSW.API.Contracts.Breeds;
 using GenSW.Application.Breeds;
 using GenSW.Application.Species;
@@ -36,6 +37,7 @@ public sealed class RacasController(IRacaService racas) : ControllerBase
         return result is null ? NotFound() : Ok(ToResponse(result));
     }
 
+    [AnimalsModule]
     [HttpGet]
     public async Task<ActionResult<RacasListResponse>> List(
         [FromQuery] int page = 1,

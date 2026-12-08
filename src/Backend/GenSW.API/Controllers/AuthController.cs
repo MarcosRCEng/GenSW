@@ -110,6 +110,12 @@ public sealed class AuthController(
     }
 
     [Authorize]
+    [AccountSessionAccess]
+    [HttpGet("license")]
+    public ActionResult<AccountLicense> License() => Ok(HttpContext.GetAccountLicense());
+
+    [Authorize]
+    [AccountSessionAccess]
     [HttpGet("me")]
     [ProducesResponseType(typeof(CurrentUserResult), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]

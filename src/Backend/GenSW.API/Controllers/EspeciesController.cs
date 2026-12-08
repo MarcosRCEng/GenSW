@@ -1,3 +1,4 @@
+using GenSW.API.Authentication;
 using GenSW.API.Contracts.Species;
 using GenSW.Application.Species;
 using Microsoft.AspNetCore.Authorization;
@@ -26,6 +27,7 @@ public sealed class EspeciesController(IEspecieService especies) : ControllerBas
         catch (ArgumentException exception) { return BadRequest(ToInvalidDataProblem(exception)); }
     }
 
+    [AnimalsModule]
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(EspecieResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -36,6 +38,7 @@ public sealed class EspeciesController(IEspecieService especies) : ControllerBas
         return result is null ? NotFound() : Ok(ToResponse(result));
     }
 
+    [AnimalsModule]
     [HttpGet]
     [ProducesResponseType(typeof(EspeciesListResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]

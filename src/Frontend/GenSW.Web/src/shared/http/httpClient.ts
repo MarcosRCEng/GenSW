@@ -1,5 +1,6 @@
 import { buildApiUrl } from '../config/api'
 import { logAuthDiagnostic } from './authDiagnostics'
+import { reportLicenseAccessDenied } from './licenseAccess'
 import { HttpError, InvalidApiResponseError, NetworkError, SessionExpiredError } from './httpErrors'
 import {
   getSessionSnapshot,
@@ -170,6 +171,10 @@ async function executeRequest<T>(
       if (typeof problem.title === 'string') detail = problem.title
       if (typeof problem.code === 'string') code = problem.code
     } catch { /* Non-JSON errors retain HTTP status. */ }
+    options.signal?.throwIfAborted()
+    if (response.status === 403 && code === 'licenca_acesso_negado' && options.authenticated) {
+      reportLicenseAccessDenied()
+    }
     throw new HttpError(response.status, response.statusText, detail, code)
   }
 

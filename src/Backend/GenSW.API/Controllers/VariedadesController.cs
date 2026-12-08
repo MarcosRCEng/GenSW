@@ -1,3 +1,4 @@
+using GenSW.API.Authentication;
 using GenSW.API.Contracts.Varieties;
 using GenSW.Application.Species;
 using GenSW.Application.Varieties;
@@ -32,6 +33,7 @@ public sealed class VariedadesController(IVariedadeService variedades) : Control
         return result is null ? NotFound() : Ok(ToResponse(result));
     }
 
+    [AnimalsModule]
     [HttpGet]
     public async Task<ActionResult<VariedadesListResponse>> List(
         [FromQuery] int page = 1,

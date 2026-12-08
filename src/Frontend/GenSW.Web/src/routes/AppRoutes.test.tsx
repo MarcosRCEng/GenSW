@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
 import {
@@ -26,6 +26,7 @@ import type { Especie } from '../features/species/types/species'
 import { createVariedade, getVariedadeById, listVariedades, setVariedadeAtivo, updateVariedade } from '../features/varieties/services/varietiesService'
 import type { Variedade } from '../features/varieties/types/varieties'
 import { httpRequest } from '../shared/http/httpClient'
+import { reportLicenseAccessDenied } from '../shared/http/licenseAccess'
 import { AppRoutes } from './AppRoutes'
 
 vi.mock('../shared/http/httpClient', () => ({ httpRequest: vi.fn() }))
@@ -122,6 +123,7 @@ describe('AppRoutes', () => {
     vi.mocked(logoutSession).mockResolvedValue()
     vi.mocked(subscribeToSessionInvalidation).mockReturnValue(vi.fn())
     vi.mocked(httpRequest).mockImplementation(async (path) => {
+      if (path === '/auth/license') return { accountId: 'account', catalogRevision: 1, revision: 1, status: 'compatibility', modules: ['animais', 'estoque', 'financeiro', 'pessoas', 'producao-animal', 'produtos', 'propriedades', 'reproducao', 'taxonomia', 'transformacoes'] }
       if (path.startsWith('/estoque/') && path.includes('?')) return { items: [], page: 1, pageSize: 25, totalItems: 0, totalPages: 0, observadoEmUtc: '2026-10-08T15:00:00Z', sequenciaAte: '1' }
       if (path.startsWith('/itens?')) return { items: [], page: 1, pageSize: 10, totalItems: 0, totalPages: 0 }
       if (path.startsWith('/propriedades?')) return { items: [], page: 1, pageSize: 25, totalItems: 0, totalPages: 0 }
@@ -168,6 +170,38 @@ describe('AppRoutes', () => {
     vi.mocked(listAnimals).mockResolvedValue({ items: [], page: 1, pageSize: 25, totalItems: 0, totalPages: 0 })
   })
 
+  it.each(['/animais', '/financeiro', '/recurso-sem-classificacao'])(
+    'bloqueia diretamente %s para a conta piloto sem licença e mantém a situação acessível',
+    async (path) => {
+      vi.mocked(bootstrapSession).mockResolvedValue(currentUser)
+      vi.mocked(httpRequest).mockResolvedValue({ accountId: 'pilot', catalogRevision: 1, revision: 1, status: 'pending', modules: [] })
+      renderApplication(path)
+
+      expect(await screen.findByRole('heading', { name: 'Acesso bloqueado pela licença' })).toBeInTheDocument()
+      expect(listAnimals).not.toHaveBeenCalled()
+      expect(httpRequest).not.toHaveBeenCalledWith('/financeiro/configuracao', expect.anything())
+      fireEvent.click(screen.getByRole('link', { name: 'Consultar situação da licença' }))
+      expect(await screen.findByText('Aguardando liberação')).toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'Animais' })).not.toBeInTheDocument()
+    },
+  )
+
+  it('atualiza a sessão visual após o bloqueio da API com Animais aberto', async () => {
+    vi.mocked(bootstrapSession).mockResolvedValue(currentUser)
+    vi.mocked(httpRequest).mockResolvedValue({ accountId: 'pilot', catalogRevision: 1, revision: 2, status: 'active', modules: ['animais'] })
+    renderApplication('/animais')
+    expect(await screen.findByRole('heading', { name: 'Animais' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Financeiro' })).not.toBeInTheDocument()
+
+    vi.mocked(httpRequest).mockResolvedValue({ accountId: 'pilot', catalogRevision: 1, revision: 3, status: 'revoked', modules: [] })
+    act(() => reportLicenseAccessDenied())
+    expect(await screen.findByRole('heading', { name: 'Acesso bloqueado pela licença' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Animais' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('link', { name: 'Consultar situação da licença' }))
+    expect(await screen.findByText('Acesso revogado')).toBeInTheDocument()
+    expect(logoutSession).not.toHaveBeenCalled()
+  })
+
   it('mostra loading e não renderiza a rota protegida durante o bootstrap', () => {
     vi.mocked(bootstrapSession).mockReturnValue(new Promise<CurrentUser | null>(() => undefined))
 
@@ -183,6 +217,48 @@ describe('AppRoutes', () => {
     renderApplication('/')
 
     expect(await screen.findByRole('heading', { name: 'Acessar o sistema' })).toBeInTheDocument()
+  })
+
+  it('preserva o QR Code durante o login e resolve o animal na sessão autenticada', async () => {
+    const id = '38bc3f7b-a8ff-499e-885f-a62c693de76c'
+    vi.mocked(bootstrapSession).mockResolvedValue(null)
+    vi.mocked(getAnimalById).mockResolvedValueOnce({ ...activeAnimal, id, sexo: 1 })
+    const fallback = vi.mocked(httpRequest).getMockImplementation()!
+    vi.mocked(httpRequest).mockImplementation((path, options) =>
+      path === '/animais/qr/resolver' ? Promise.resolve({ animalId: id }) : fallback(path, options))
+
+    renderApplication('/animais/qr#codigo_opaco-12')
+
+    expect(await screen.findByRole('heading', { name: 'Acessar o sistema' })).toBeInTheDocument()
+    expect(httpRequest).not.toHaveBeenCalledWith('/animais/qr/resolver', expect.anything())
+    fireEvent.change(screen.getByLabelText('Usuário'), { target: { value: 'marina' } })
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'senha' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
+
+    expect(await screen.findByRole('link', { name: 'Ficha de campo e QR Code' })).toHaveAttribute('href', `/animais/${id}/ficha-campo`)
+    expect(httpRequest).toHaveBeenCalledWith('/animais/qr/resolver', {
+      authenticated: true, method: 'POST', body: { token: 'codigo_opaco-12' },
+    })
+    expect(getAnimalById).toHaveBeenCalledWith(id)
+  })
+
+  it('exibe a ficha preenchível com QR Code do cadastro e download da etiqueta', async () => {
+    vi.mocked(bootstrapSession).mockResolvedValue(currentUser)
+    vi.mocked(getEspecieById).mockResolvedValueOnce({ ...activeSpecies, ovipara: true })
+    const fallback = vi.mocked(httpRequest).getMockImplementation()!
+    vi.mocked(httpRequest).mockImplementation((path, options) =>
+      path.endsWith('/qr') ? Promise.resolve({ token: 'codigo_opaco-34' }) : fallback(path, options))
+
+    renderApplication('/animais/animal-1/ficha-campo')
+
+    const qr = await screen.findByRole('img', { name: 'QR Code do cadastro' })
+    const download = screen.getByRole('link', { name: 'Baixar QR Code' })
+    expect(qr.getAttribute('src')).toMatch(/^data:image\/svg\+xml;/)
+    expect(download).toHaveAttribute('href', qr.getAttribute('src'))
+    expect(download).toHaveAttribute('download', 'qr-AN-000001.svg')
+    expect(screen.getByRole('link', { name: 'Abrir este cadastro pelo QR Code' })).toHaveAttribute('href', `${window.location.origin}/animais/qr#codigo_opaco-34`)
+    expect(screen.getByRole('columnheader', { name: /Peso do ovo/ })).toBeInTheDocument()
+    expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(11)
   })
 
   it('redireciona um usuário autenticado do login para a área protegida', async () => {
@@ -532,7 +608,7 @@ describe('AppRoutes', () => {
       }
     }
     expect(within(screen.getByRole('main')).getAllByRole('link').map((link) => link.getAttribute('href')).sort()).toEqual([
-      '/animais', '/ciclos-reprodutivos', '/cruzamentos', '/custos-materiais', '/especies',
+      '/animais', '/ciclos-reprodutivos', '/conhecer', '/cruzamentos', '/custos-materiais', '/especies',
       '/estoque/locais', '/estoque/lotes', '/estoque/movimentos', '/estoque/reconciliacao', '/estoque/saldos',
       '/financeiro', '/itens', '/itens/categorias', '/pessoas', '/producao/formulacao', '/producao/ordens', '/producao/ponte-ovos', '/producao/receitas', '/proles', '/propriedades', '/racas', '/variedades',
     ])

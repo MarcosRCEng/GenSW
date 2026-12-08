@@ -75,7 +75,7 @@ function PessoasTable({ changingStatusId, items, onChangeStatus, navigationState
               </td>
               <td className="whitespace-nowrap px-4 py-4">
                 <div className="flex items-center gap-3">
-                <Link aria-describedby={`person-${pessoa.id}-name`} className="font-semibold text-emerald-700 hover:text-emerald-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:ring-offset-2" to={`/pessoas/${pessoa.id}`} state={navigationState}>Visualizar</Link>
+                <Link data-record-view aria-describedby={`person-${pessoa.id}-name`} className="font-semibold text-emerald-700 hover:text-emerald-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:ring-offset-2" to={`/pessoas/${pessoa.id}`} state={navigationState}>Visualizar</Link>
                   {pessoa.ativo ? (
                     <Link
                       className="font-semibold text-emerald-700 hover:text-emerald-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:ring-offset-2"

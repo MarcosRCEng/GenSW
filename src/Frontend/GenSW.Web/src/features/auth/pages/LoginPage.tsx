@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { destinationAfterLogin } from '../../animals/field/animalQrNavigation'
 import { isHttpError, NetworkError } from '../../../shared/http/httpErrors'
 import { useAuth } from '../hooks/useAuth'
 import { AuthCard } from './AuthCard'
@@ -29,6 +30,7 @@ function getLoginErrorMessage(error: unknown): string {
 export function LoginPage() {
   const { login } = useAuth()
   const navigate = useNavigate()
+  const { hash } = useLocation()
   const [userName, setUserName] = useState('')
   const [password, setPassword] = useState('')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -46,7 +48,7 @@ export function LoginPage() {
 
     try {
       await login({ userName, password })
-      navigate('/', { replace: true })
+      navigate(destinationAfterLogin(hash), { replace: true })
     } catch (error: unknown) {
       setErrorMessage(getLoginErrorMessage(error))
     } finally {
@@ -108,6 +110,7 @@ export function LoginPage() {
           {isSubmitting ? 'Entrando…' : 'Entrar'}
         </button>
       </form>
+      <p className="mt-6 text-sm"><Link className="font-semibold text-emerald-700 underline" to="/conhecer">Conhecer os planos e a demonstração</Link></p>
     </AuthCard>
   )
 }

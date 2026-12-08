@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import type { AccountLicense } from '../../features/auth/services/licenseService'
 import { useAuth } from '../../features/auth/hooks/useAuth'
 import { activeNavigation, modulePages, modulesForArea, sortedFunctionalAreas, type NavigationModule } from '../../features/auth/navigation/modules'
 import { ModalDialog } from './ModalDialog'
 import { useConfirmDiscard } from '../navigation/useUnsavedChanges'
 import './AppShell.css'
 
-export function AppShell() {
+export function AppShell({ license, feedback }: { license?: AccountLicense | null; feedback?: ReactNode }) {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
@@ -20,15 +21,19 @@ export function AppShell() {
   const confirmDiscard = useConfirmDiscard()
   const modalTitle = selectedModule?.name ?? 'Módulos'
 
+  const hasFeedback = feedback !== undefined
   useEffect(() => {
     setMenuOpen(false)
     setSelectedModule(null)
+  }, [location.pathname, hasFeedback])
+
+  useEffect(() => {
     const frame = requestAnimationFrame(() => {
       const heading = content.current?.querySelector<HTMLHeadingElement>('h1')
       if (heading) { heading.tabIndex = -1; heading.focus() }
     })
     return () => cancelAnimationFrame(frame)
-  }, [location.pathname])
+  }, [location.pathname, hasFeedback])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -59,16 +64,21 @@ export function AppShell() {
   }
 
   const moduleList = (idPrefix: string) => <nav aria-label="Módulos disponíveis" className="app-module-groups">
-    {sortedFunctionalAreas.map((group) => <div role="group" key={group.id} aria-labelledby={`${idPrefix}-${group.id}`}>
-      <h2 id={`${idPrefix}-${group.id}`}>{group.name}</h2>
-      <ul>{modulesForArea(group.id, true).map((module) => <li key={module.id}>
-        <button type="button" className={`app-module-button ${active?.module.id === module.id ? 'is-active' : ''}`}
-          aria-expanded={menuOpen && selectedModule?.id === module.id}
-          aria-controls="app-navigation-pages" aria-haspopup="dialog" onClick={() => openModule(module)}>
-          <span>{module.name}</span><span aria-hidden="true">›</span>
-        </button>
-      </li>)}</ul>
-    </div>)}
+    {sortedFunctionalAreas.map((group) => {
+      const modules = modulesForArea(group.id, true)
+        .filter((module) => license === undefined || license?.modules.includes(module.id))
+      if (!modules.length) return null
+      return <div role="group" key={group.id} aria-labelledby={`${idPrefix}-${group.id}`}>
+        <h2 id={`${idPrefix}-${group.id}`}>{group.name}</h2>
+        <ul>{modules.map((module) => <li key={module.id}>
+          <button type="button" className={`app-module-button ${active?.module.id === module.id ? 'is-active' : ''}`}
+            aria-expanded={menuOpen && selectedModule?.id === module.id}
+            aria-controls="app-navigation-pages" aria-haspopup="dialog" onClick={() => openModule(module)}>
+            <span>{module.name}</span><span aria-hidden="true">›</span>
+          </button>
+        </li>)}</ul>
+      </div>
+    })}
   </nav>
 
   return <div className="app-shell">
@@ -98,7 +108,7 @@ export function AppShell() {
           <button type="button" onClick={() => confirmDiscard(() => { void handleLogout() })} disabled={isLoggingOut}>{isLoggingOut ? 'Saindo…' : 'Sair'}</button>
         </div>
       </header>
-      <div className="app-content" id="app-content" ref={content} tabIndex={-1}><Outlet /></div>
+      <div className="app-content" id="app-content" ref={content} tabIndex={-1}>{feedback ?? <Outlet context={license} />}</div>
     </div>
     <ModalDialog open={menuOpen} title={modalTitle} onClose={() => setMenuOpen(false)}
       className="app-navigation-dialog" closeLabel="Fechar navegação">

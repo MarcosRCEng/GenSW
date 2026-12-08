@@ -6,6 +6,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { httpRequest } from '../../../shared/http/httpClient'
 import { isHttpError } from '../../../shared/http/httpErrors'
+import { EggFieldSheetPreview } from './EggFieldSheetPreview'
 
 type Entry = { id: string; dataPostura: string; pesoGramas: number; observacao: string | null }
 type Response = { items: Entry[]; totalPages: number; metricas: { totalLancamentos: number; pesoMedioGramas: number | null; pesoMinimoGramas: number | null; pesoMaximoGramas: number | null; pesoPadraoGramas: number | null; diasAtePesoPadrao: number | null } }
@@ -77,6 +78,7 @@ export function AnimalEggProductionPanel({ animalId, readOnly = false }: { anima
   }
   const metrics = result?.metricas
   return <section id="record-producoes-ovos" tabIndex={-1} className="mt-6 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"><h2 className="text-xl font-bold text-slate-900">Produção de ovos</h2><p className="mt-1 text-sm text-slate-600">Lançamentos independentes dos ciclos reprodutivos.</p><Link className="mt-3 inline-flex min-h-11 items-center rounded-lg border border-slate-300 px-3 py-2 font-semibold text-emerald-700" to={`/producao/ponte-ovos?animalId=${encodeURIComponent(animalId)}`}>Conferir lançamentos na ponte de ovos</Link>
+    {!readOnly && <EggFieldSheetPreview key={animalId} />}
     {!readOnly && <form className="mt-4 grid gap-3 md:grid-cols-4" onChangeCapture={() => setDirty(true)} onSubmit={submit}><input aria-label="Data da postura" className="rounded-lg border border-slate-300 px-3 py-2" onChange={(e) => setDate(e.target.value)} type="date" value={date} /><input aria-label="Peso em gramas" className="rounded-lg border border-slate-300 px-3 py-2" min="0.01" onChange={(e) => setWeight(e.target.value)} placeholder="Peso (g)" step="0.01" type="number" value={weight} /><input aria-label="Observação" className="rounded-lg border border-slate-300 px-3 py-2" maxLength={2000} onChange={(e) => setNote(e.target.value)} placeholder="Observação" value={note} /><div className="flex gap-2"><button className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white" type="submit">{editing ? 'Atualizar' : 'Adicionar'}</button>{editing ? <button className="rounded-lg border px-3 py-2 text-sm" onClick={() => confirmDiscard(() => { setDirty(false); setEditing(null); setWeight(''); setNote('') })} type="button">Cancelar</button> : null}</div></form>}
     {pendingDelete && <ModalDialog open title="Excluir lançamento de postura?" onClose={cancelDelete} closeLabel="Fechar confirmação de exclusão" initialFocusRef={cancelDeleteButton} footer={<>
       <button ref={cancelDeleteButton} className="rounded border border-slate-300 bg-white px-3 py-2" disabled={deleting} onClick={cancelDelete} type="button">Cancelar</button>
@@ -100,7 +102,7 @@ export function AnimalEggProductionPanel({ animalId, readOnly = false }: { anima
           <td className={`${cellClass} whitespace-pre-wrap break-words`}>{entry.observacao ?? '—'}</td>
           <td className={cellClass}>
             <div className="flex flex-wrap gap-x-3 gap-y-2">
-              <Link className="font-semibold text-emerald-700 underline" state={parentReturnState(location.state, parentPath, { section: 'producoes-ovos', page })} to={`/animais/${animalId}/producoes-ovos/${entry.id}`}>Visualizar</Link>
+              <Link data-record-view className="font-semibold text-emerald-700 underline" state={parentReturnState(location.state, parentPath, { section: 'producoes-ovos', page })} to={`/animais/${animalId}/producoes-ovos/${entry.id}`}>Visualizar</Link>
               {!readOnly && <>
                 <button className="font-semibold text-emerald-700" onClick={() => confirmDiscard(() => { setDirty(false); beginEdit(entry) })} type="button">Editar</button>
                 <button aria-label={`Excluir postura de ${entry.dataPostura}, ${entry.pesoGramas} g`} className="font-semibold text-red-700" onClick={() => beginDelete(entry)} type="button">Excluir</button>
