@@ -1,19 +1,19 @@
 vi.mock('../evolution/WeightsPanel', () => ({ WeightsPanel: () => null }))
 vi.mock('../evolution/ImageGallery', () => ({ ImageGallery: () => null }))
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Outlet, Route, Routes, useNavigate } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { parentReturnState, recordEditState } from '../../../shared/details/listNavigation'
 import { HttpError } from '../../../shared/http/httpErrors'
 import { listRacas } from '../../breeds/services/breedsService'
-import { getEspecieById, listEspecies } from '../../species/services/speciesService'
+import { getEspecieById, initializeAnimalSpecies, listEspecies } from '../../species/services/speciesService'
 import { listVariedades } from '../../varieties/services/varietiesService'
 import { createAnimal, getAnimalById, updateAnimal } from '../services/animalsService'
 import { listFiliations } from '../filiations/services/filiationsService'
 import { listAnimalIdentifications } from '../identifications/services/identificationsService'
 import { AnimalFormPage } from './AnimalFormPage'
 
-vi.mock('../../species/services/speciesService', () => ({ getEspecieById: vi.fn(), listEspecies: vi.fn() }))
+vi.mock('../../species/services/speciesService', () => ({ getEspecieById: vi.fn(), initializeAnimalSpecies: vi.fn(), listEspecies: vi.fn() }))
 vi.mock('../../breeds/services/breedsService', () => ({ listRacas: vi.fn() }))
 vi.mock('../../varieties/services/varietiesService', () => ({ listVariedades: vi.fn() }))
 vi.mock('../services/animalsService', () => ({ createAnimal: vi.fn(), getAnimalById: vi.fn(), updateAnimal: vi.fn() }))
@@ -64,6 +64,28 @@ beforeEach(() => {
 })
 
 describe('AnimalFormPage', () => {
+  it('registers and selects the initial species inside the pilot animal form', async () => {
+    vi.mocked(listEspecies).mockResolvedValue({ items: [], page: 1, pageSize: 100, totalItems: 0, totalPages: 0 })
+    vi.mocked(initializeAnimalSpecies).mockResolvedValue(speciesB)
+    render(<MemoryRouter initialEntries={['/animais/nova']}><Routes>
+      <Route element={<Outlet context={{ status: 'active', modules: ['animais'] }} />}>
+        <Route path="/animais/nova" element={<AnimalFormPage />} />
+        <Route path="/animais" element={<p>Lista de animais</p>} />
+      </Route>
+    </Routes></MemoryRouter>)
+
+    const name = await screen.findByLabelText('Nome comum da espécie')
+    expect(screen.queryByRole('button', { name: 'Salvar' })).not.toBeInTheDocument()
+    fireEvent.change(name, { target: { value: ' Galinha ' } })
+    fireEvent.click(screen.getByLabelText('Espécie ovípara'))
+    fireEvent.click(screen.getByRole('button', { name: 'Cadastrar espécie' }))
+    expect(await screen.findByLabelText('Espécie', { exact: true })).toHaveValue(speciesB.id)
+    expect(initializeAnimalSpecies).toHaveBeenCalledWith('Galinha', true)
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar' }))
+    expect(await screen.findByText('Lista de animais')).toBeVisible()
+    expect(createAnimal).toHaveBeenCalledWith(expect.objectContaining({ especieId: speciesB.id }))
+  })
+
   it('keeps record tabs out of creation and loads the identification panel when its edit tab opens', async () => {
     const creationPage = renderPage()
     await screen.findByRole('heading', { name: 'Novo animal' })

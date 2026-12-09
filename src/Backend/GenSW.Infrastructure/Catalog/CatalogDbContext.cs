@@ -48,7 +48,8 @@ public sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options)
         {
             audit.ToTable("CatalogLicenseAudits");
             audit.HasOne<CatalogAccount>().WithMany().HasForeignKey(row => row.AccountId).OnDelete(DeleteBehavior.Restrict);
-            audit.HasOne<CatalogUser>().WithMany().HasForeignKey(row => row.OperatorId).OnDelete(DeleteBehavior.Restrict);
+            // Attribution survives removal of the operator identity from a recovery destination.
+            audit.HasIndex(row => row.OperatorId);
             audit.HasIndex(row => new { row.AccountId, row.OccurredAtUtc });
         });
 

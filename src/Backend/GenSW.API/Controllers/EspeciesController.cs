@@ -1,8 +1,11 @@
 using GenSW.API.Authentication;
 using GenSW.API.Contracts.Species;
 using GenSW.Application.Species;
+using GenSW.Domain.Species;
+using GenSW.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace GenSW.API.Controllers;
 
@@ -22,6 +25,53 @@ public sealed class EspeciesController(IEspecieService especies) : ControllerBas
         {
             var result = await especies.CreateAsync(new CreateEspecieCommand(request.NomeComum, request.NomeCientifico, request.Ovipara, request.PesoPadraoOvoGramas), cancellationToken);
             return CreatedAtAction(nameof(GetById), new { id = result.Id }, ToResponse(result));
+        }
+        catch (EspecieDuplicateException exception) { return Conflict(ToDuplicateProblem(exception)); }
+        catch (ArgumentException exception) { return BadRequest(ToInvalidDataProblem(exception)); }
+    }
+
+    [AnimalsModule]
+    [HttpPut("~/api/v1/animais/especie-inicial")]
+    [ProducesResponseType(typeof(EspecieResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<EspecieResponse>> InitializeForAnimals(
+        InitialAnimalSpeciesRequest request,
+        [FromServices] GenSWDbContext database,
+        CancellationToken cancellationToken)
+    {
+        var license = HttpContext.GetAccountLicense();
+        if (license.IsCompatible || !license.HasAnimals)
+            return Forbid();
+
+        try
+        {
+            var name = Especie.NormalizeCommonName(request.NomeComum);
+            await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
+            // Serialize initialization with other species writes in this account's database.
+            await database.Database.ExecuteSqlRawAsync(
+                """LOCK TABLE "Especies" IN SHARE ROW EXCLUSIVE MODE;""", cancellationToken);
+
+            var existing = await database.Especies
+                .FromSqlInterpolated($"""SELECT * FROM "Especies" WHERE lower("NomeComum") = lower({name})""")
+                .AsNoTracking()
+                .Select(row => new EspecieResponse(row.Id, row.NomeComum, row.NomeCientifico, row.Ovipara,
+                    row.PesoPadraoOvoGramas, row.Ativo, row.CreatedAtUtc, row.UpdatedAtUtc))
+                .SingleOrDefaultAsync(cancellationToken);
+            if (existing is { Ativo: true } && existing.Ovipara == request.Ovipara)
+                return Ok(existing);
+
+            if (existing is not null)
+                return Problem(statusCode: StatusCodes.Status409Conflict, detail: "Já existe uma espécie com esse nome.");
+            if (await database.Especies.AnyAsync(row => row.Ativo, cancellationToken) ||
+                await database.Animais.AnyAsync(cancellationToken))
+                return Problem(statusCode: StatusCodes.Status409Conflict,
+                    detail: "A inclusão inicial exige uma conta sem animais e sem espécie ativa.");
+
+            var created = await especies.CreateAsync(new(name, null, request.Ovipara, null), cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return Ok(ToResponse(created));
         }
         catch (EspecieDuplicateException exception) { return Conflict(ToDuplicateProblem(exception)); }
         catch (ArgumentException exception) { return BadRequest(ToInvalidDataProblem(exception)); }

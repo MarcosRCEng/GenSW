@@ -6,11 +6,12 @@ import { PageHeader } from '../../../shared/layout/PageHeader'
 import { WeightsPanel } from '../evolution/WeightsPanel'
 import { ImageGallery } from '../evolution/ImageGallery'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { isHttpError } from '../../../shared/http/httpErrors'
+import type { AccountLicense } from '../../auth/services/licenseService'
 import { listRacas } from '../../breeds/services/breedsService'
 import type { Raca } from '../../breeds/types/breeds'
-import { getEspecieById, listEspecies } from '../../species/services/speciesService'
+import { getEspecieById, initializeAnimalSpecies, listEspecies } from '../../species/services/speciesService'
 import type { Especie } from '../../species/types/species'
 import { listVariedades } from '../../varieties/services/varietiesService'
 import type { Variedade } from '../../varieties/types/varieties'
@@ -53,6 +54,7 @@ export function AnimalFormPage() {
 function AnimalForm({ id }: { id?: string }) {
   const navigate = useNavigate()
   const location = useLocation()
+  const pilot = useOutletContext<AccountLicense | null>()?.status === 'active'
   const isEdit = id !== undefined
   const detailPath = id ? `/animais/${id}` : undefined
   const returnTarget = formReturnTarget(location.state, '/animais', detailPath)
@@ -154,7 +156,7 @@ function AnimalForm({ id }: { id?: string }) {
     <div><label className="text-sm font-medium text-slate-700" htmlFor="animal-sex">Sexo</label><select className={control} id="animal-sex" onChange={(event) => setSexo(Number(event.target.value) as SexoAnimal)} value={sexo}><option value="1">Macho</option><option value="2">Fêmea</option><option value="3">Indeterminado</option></select></div>
     <div><label className="text-sm font-medium text-slate-700" htmlFor="animal-scope">Escopo</label><select className={control} id="animal-scope" onChange={(event) => setEscopo(Number(event.target.value) as EscopoAnimal)} value={escopo}><option value="1">Operacional</option><option value="2">Referência</option></select></div>
     <div><label className="text-sm font-medium text-slate-700" htmlFor="animal-birth-date">Data de nascimento</label><input className={control} id="animal-birth-date" onChange={(event) => setDataNascimento(event.target.value)} type="date" value={dataNascimento} /></div>
-    {!isEdit && <p className="text-sm text-slate-600">A propriedade é opcional. Após salvar, você pode vincular uma unidade física na edição do animal.</p>}{saveError ? <p className="text-sm font-medium text-red-700" role="alert">{saveError}</p> : null}<div className="flex flex-wrap gap-3"><button className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" disabled={isSaving} type="submit">{isSaving ? 'Salvando…' : 'Salvar'}</button><Link className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold" to={returnTarget.to} state={returnTarget.state}>Cancelar</Link></div>
+    {!isEdit && <p className="text-sm text-slate-600">A propriedade é opcional. Após salvar, você pode vincular uma unidade física na edição do animal.</p>}{saveError ? <p className="text-sm font-medium text-red-700" role="alert">{saveError}</p> : null}<div className="flex flex-wrap gap-3"><button className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" disabled={isSaving || (!isEdit && species.length === 0)} type="submit">{isSaving ? 'Salvando…' : 'Salvar'}</button><Link className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold" to={returnTarget.to} state={returnTarget.state}>Cancelar</Link></div>
   </form>
 
   const pendingClassification = currentAnimal !== null && (
@@ -174,16 +176,74 @@ function AnimalForm({ id }: { id?: string }) {
         back={{ to: returnTarget.to, state: returnTarget.state, label: detailPath === returnTarget.to ? 'Voltar para animal' : 'Voltar para Animais' }}
       />
       <div className="mt-8 space-y-4">
+        {!isEdit && !species.length && (
+          pilot ? <InitialSpeciesForm
+            controlClass={control}
+            onReady={(initial) => { setSpecies([initial]); setEspecieId(initial.id) }}
+            onReload={() => setRetryKey((key) => key + 1)}
+          /> : <p>Cadastre uma espécie ativa em <Link className="underline" to="/especies">Espécies</Link> para continuar.</p>
+        )}
         {currentAnimal ? <EditAnimalTabs
           animal={currentAnimal}
           generalForm={generalForm}
           initialSection={initialSection}
           pendingClassification={pendingClassification}
           speciesOviparous={species.find((item) => item.id === currentAnimal.especieId)?.ovipara}
-        /> : generalForm}
+        /> : (!pilot || species.length > 0) && generalForm}
       </div>
     </div>
   </main>
+}
+
+function InitialSpeciesForm({ controlClass, onReady, onReload }: {
+  controlClass: string
+  onReady: (species: Especie) => void
+  onReload: () => void
+}) {
+  const [name, setName] = useState('')
+  const [oviparous, setOviparous] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string>()
+  const [conflict, setConflict] = useState(false)
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (pending || !name.trim()) return
+    setPending(true)
+    setError(undefined)
+    setConflict(false)
+    try {
+      onReady(await initializeAnimalSpecies(normalizeText(name), oviparous))
+    } catch (failure) {
+      if (isHttpError(failure) && failure.status === 409) {
+        setConflict(true)
+        setError(failure.detail || 'A espécie inicial não está disponível para cadastro.')
+      } else {
+        setError('Não foi possível cadastrar a espécie. Tente novamente.')
+      }
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return <form className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6" onSubmit={submit}>
+    <h2 className="text-lg font-semibold">Espécie do primeiro animal</h2>
+    <p>Cadastre a espécie que você usará no primeiro animal da conta.</p>
+    <div>
+      <label className="text-sm font-medium" htmlFor="initial-species-name">Nome comum da espécie</label>
+      <input className={controlClass} id="initial-species-name" value={name}
+        onChange={(event) => setName(event.target.value)} disabled={pending} required maxLength={200} />
+    </div>
+    <label className="flex items-center gap-2 text-sm">
+      <input type="checkbox" checked={oviparous} onChange={(event) => setOviparous(event.target.checked)} disabled={pending} />
+      Espécie ovípara
+    </label>
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    <div className="flex flex-wrap gap-3">
+      <button className="gensw-primary-action" type="submit" disabled={pending || !name.trim()}>Cadastrar espécie</button>
+      {conflict && <button className="gensw-secondary-action" type="button" onClick={onReload}>Atualizar espécies</button>}
+    </div>
+  </form>
 }
 
 interface EditAnimalTabsProps {

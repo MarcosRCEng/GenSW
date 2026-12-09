@@ -35,6 +35,12 @@ export async function createEspecie(request: CreateEspecieRequest): Promise<Espe
   return parseEspecie(response)
 }
 
+export async function initializeAnimalSpecies(nomeComum: string, ovipara: boolean): Promise<Especie> {
+  return parseEspecie(await httpRequest<unknown>('/animais/especie-inicial', {
+    method: 'PUT', authenticated: true, body: { nomeComum, ovipara },
+  }))
+}
+
 export async function getEspecieById(id: string): Promise<Especie> {
   const response = await httpRequest<unknown>(`${SPECIES_ENDPOINT}/${id}`, {
     authenticated: true,

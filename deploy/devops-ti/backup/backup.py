@@ -36,6 +36,10 @@ PRIVATE_FILE = re.compile(r"[A-Za-z0-9_.-]{1,200}")
 MIGRATION = re.compile(r"[0-9]{14}_[A-Za-z0-9]+")
 ROLES = {"Runtime": "_rt", "Fence": "_fence", "Migrator": "_owner"}
 VOLUME_MARKER = ".gensw-volume-id"
+PILOT_MIGRATION = "20261207222117_PilotAccountLicense"
+COMPATIBILITY, PILOT = 1, 2
+MAX_REVISION = 2**63 - 1
+LICENSE_FIELDS = {"cohort", "catalogRevision", "revision", "animalsGranted"}
 
 
 class Rejected(Exception):
@@ -181,6 +185,52 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
 FROM public."CatalogAccounts" a JOIN public."CatalogBindings" b ON b."AccountId" = a."Id"
 LEFT JOIN public."CatalogEnrollments" e ON e."AccountId" = a."Id" AND e."BindingId" = b."Id"
 """
+
+# Fingerprint the archived rows, including their original operator IDs. Epoch avoids
+# differences in how the source and destination format timestamptz as JSON.
+LICENSES = """
+SELECT COALESCE(jsonb_object_agg(account."Id", jsonb_build_object(
+    'cohort', account."LicenseCohort", 'catalogRevision', account."LicenseCatalogRevision",
+    'revision', account."LicenseRevision", 'animalsGranted', account."AnimalsGranted",
+    'auditCount', audit_count, 'auditSha256', audit_hash)), '{}'::jsonb)
+FROM public."CatalogAccounts" account
+CROSS JOIN LATERAL (
+    SELECT count(*) AS audit_count, encode(sha256(convert_to(COALESCE(jsonb_agg(
+        (to_jsonb(audit) - 'OccurredAtUtc') ||
+        jsonb_build_object('OccurredAtUtc', extract(epoch FROM audit."OccurredAtUtc"))
+        ORDER BY audit."Id"), '[]'::jsonb)::text, 'UTF8')), 'hex') AS audit_hash
+    FROM public."CatalogLicenseAudits" audit WHERE audit."AccountId" = account."Id"
+) history
+"""
+
+
+def valid_license(license):
+    return (isinstance(license, dict) and set(license) == LICENSE_FIELDS
+            and type(license["cohort"]) is int and license["cohort"] in (COMPATIBILITY, PILOT)
+            and type(license["catalogRevision"]) is int and license["catalogRevision"] == 1
+            and type(license["revision"]) is int and 0 < license["revision"] <= MAX_REVISION
+            and type(license["animalsGranted"]) is bool
+            and (license["cohort"] == PILOT or not license["animalsGranted"]))
+
+
+def license_state(record):
+    return {key: record[key] for key in LICENSE_FIELDS if key in record}
+
+
+def verify_license_inventory(licenses, catalog_migrations, accounts):
+    if PILOT_MIGRATION not in catalog_migrations:
+        require(licenses is None, "unexpected_license_inventory")
+        return
+    require(isinstance(licenses, dict) and {row["accountId"] for row in accounts} <= licenses.keys(),
+            "missing_license_inventory")
+    for account_id, record in licenses.items():
+        guid(account_id)
+        require(isinstance(record, dict) and set(record) == LICENSE_FIELDS | {"auditCount", "auditSha256"}
+                and valid_license(license_state(record))
+                and type(record["auditCount"]) is int and record["auditCount"] >= 0,
+                "invalid_license_inventory")
+        valid(HASH, record["auditSha256"], "invalid_license_audit_fingerprint")
+
 
 PG_IDENTITY = """
 SELECT jsonb_build_object(
@@ -418,6 +468,8 @@ def capture_point(config, stage, backup_id, window, volumes, secrets, keys):
     catalog.update(dump="catalog.dump", migrations=catalog_migrations)
     pg.dump(pg.catalog, stage / catalog["dump"])
     accounts = pg.query(pg.catalog, ACCOUNTS)
+    catalog["licenses"] = pg.query(pg.catalog, LICENSES) if PILOT_MIGRATION in catalog_migrations else None
+    verify_license_inventory(catalog["licenses"], catalog_migrations, accounts)
     roles = pg.query(pg.catalog, MANAGED_ROLES)
     for account in accounts:
         for key in ("accountId", "subjectId", "bindingId", "erpActorId", "databaseId", "volumeId"):
@@ -440,7 +492,7 @@ def capture_point(config, stage, backup_id, window, volumes, secrets, keys):
         valid(PRIVATE_FILE, entry.name, "invalid_key_filename")
         copy_private(entry, stage / "custody" / "key-ring" / entry.name)
     pg.no_writers()
-    return {"formatVersion": 1, "backupId": backup_id, "window": window, "environment": config["environment"],
+    return {"formatVersion": 2, "backupId": backup_id, "window": window, "environment": config["environment"],
             "sourceAlias": config["sourceAlias"], "revision": config["revision"], "applicationVersion": config["applicationVersion"],
             "capturedAtUtc": captured, "clusterName": pg.cluster, "serverVersion": server["version"],
             "serverVersionNum": server["versionNum"], "backupRole": pg.role,
@@ -458,7 +510,8 @@ def package(stage, manifest, archive):
 
 
 def verify_inventory(stage, manifest, files):
-    require(manifest["formatVersion"] == 1 and type(manifest["serverVersionNum"]) is int
+    require(type(manifest["formatVersion"]) is int and manifest["formatVersion"] in (1, 2)
+            and type(manifest["serverVersionNum"]) is int
             and manifest["serverVersionNum"] >= 160000 and set(manifest["files"]) == files - {"manifest.json"},
             "manifest_inventory_mismatch")
     for name, expected in manifest["files"].items():
@@ -466,6 +519,12 @@ def verify_inventory(stage, manifest, files):
     require(manifest["backupId"] == window_id(manifest["window"]), "manifest_window_mismatch")
     require(manifest["catalog"]["dump"] == "catalog.dump" and "catalog.dump" in files, "missing_catalog_dump")
     require(any(name.startswith("custody/key-ring/") for name in files), "missing_key_ring")
+    catalog = manifest["catalog"]
+    if manifest["formatVersion"] == 2:
+        require("licenses" in catalog, "missing_license_inventory")
+        verify_license_inventory(catalog["licenses"], expected_history(catalog["migrations"]), manifest["accounts"])
+    else:
+        require("licenses" not in catalog, "unexpected_license_inventory")
     binding_ids = set()
     backup_paths = {"catalog.dump", "manifest.json"}
     for account in manifest["accounts"]:

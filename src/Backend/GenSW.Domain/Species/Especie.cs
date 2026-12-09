@@ -42,18 +42,20 @@ public sealed class Especie
 
     public static Especie Criar(string nomeComum, string? nomeCientifico, bool ovipara, decimal? pesoPadraoOvoGramas, DateTimeOffset nowUtc)
     {
-        var nomeComumNormalizado = NormalizeRequiredName(nomeComum, nameof(nomeComum));
+        var nomeComumNormalizado = NormalizeCommonName(nomeComum);
         var nomeCientificoNormalizado = NormalizeOptionalName(nomeCientifico, nameof(nomeCientifico));
 
         return new Especie(nomeComumNormalizado, nomeCientificoNormalizado, ovipara, pesoPadraoOvoGramas, nowUtc);
     }
+
+    public static string NormalizeCommonName(string nomeComum) => NormalizeRequiredName(nomeComum, nameof(nomeComum));
 
     public static Especie Criar(string nomeComum, string? nomeCientifico, DateTimeOffset nowUtc)
         => Criar(nomeComum, nomeCientifico, false, null, nowUtc);
 
     public void AlterarCadastro(string nomeComum, string? nomeCientifico, bool ovipara, decimal? pesoPadraoOvoGramas, DateTimeOffset nowUtc)
     {
-        var nomeComumNormalizado = NormalizeRequiredName(nomeComum, nameof(nomeComum));
+        var nomeComumNormalizado = NormalizeCommonName(nomeComum);
         var nomeCientificoNormalizado = NormalizeOptionalName(nomeCientifico, nameof(nomeCientifico));
         var pesoPadraoNormalizado = ValidatePesoPadrao(ovipara, pesoPadraoOvoGramas);
         if (NomeComum == nomeComumNormalizado && NomeCientifico == nomeCientificoNormalizado && Ovipara == ovipara && PesoPadraoOvoGramas == pesoPadraoNormalizado)

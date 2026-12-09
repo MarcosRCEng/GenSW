@@ -54,6 +54,8 @@ O servidor verifica a licença depois de resolver a conta e continua aplicando a
 
 ### Transição do catálogo
 
+O formulário de novo animal de uma conta piloto licenciada oferece a primeira espécie quando a lista de espécies ativas está vazia. A etapa aceita nome comum e indicação de espécie ovípara. Ela usa o catálogo do próprio vínculo, exige uma conta sem animais e sem espécie ativa para inserir e reutiliza o registro ativo em um reenvio equivalente. O cadastro do animal continua exigindo espécie ativa. As contas em compatibilidade continuam usando a tela de Espécies.
+
 A migration `20261207222117_PilotAccountLicense` altera somente o catálogo central. Em uma aplicação futura autorizada, pause as versões antigas da API e o worker de inscrição durante o corte. Revise o SQL e confira o histórico até `20261128183835_AccountEnrollment`. Verifique a permissão de inserção da credencial de runtime do catálogo em `CatalogLicenseAudits` antes de reabrir a aplicação.
 
 Identifique as reservas de inscrição pelo vínculo de `CatalogEnrollments.AccountId` com `CatalogAccounts.Id`, usando o estado da conta como fonte de publicação. A migration marca as reservas de inscrição com conta `Pending` como piloto sem concessão. Uma conta publicada mantém compatibilidade mesmo se o worker ainda estiver atualizando a etapa de provisionamento. Reservas de adoção sem inscrição também mantêm compatibilidade. Após atualizar o catálogo, confira essa classificação e retome as reservas pendentes pelo worker com seus IDs originais. Inscrições ainda aguardando confirmação criam conta piloto sem concessão quando confirmadas na nova versão. A conta pode concluir o provisionamento e consultar sua licença assim que o destino for publicado.
