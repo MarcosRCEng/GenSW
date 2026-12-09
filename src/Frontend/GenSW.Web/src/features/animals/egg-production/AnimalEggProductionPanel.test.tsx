@@ -1,9 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { createMemoryRouter, Link, MemoryRouter, RouterProvider } from 'react-router-dom'
+import { createMemoryRouter, Link, MemoryRouter, Outlet, Route, RouterProvider, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { httpRequest } from '../../../shared/http/httpClient'
 import { HttpError } from '../../../shared/http/httpErrors'
 import { UnsavedChangesProvider } from '../../../shared/navigation/UnsavedChangesProvider'
+import type { AccountLicense } from '../../auth/services/licenseService'
 import { AnimalEggProductionPanel } from './AnimalEggProductionPanel'
 
 vi.mock('../../../shared/http/httpClient', () => ({ httpRequest: vi.fn() }))
@@ -11,6 +12,28 @@ vi.mock('../../../shared/http/httpClient', () => ({ httpRequest: vi.fn() }))
 const entry = { id: 'egg-1', dataPostura: '2026-11-15', pesoGramas: 12.5, observacao: 'Registro acidental' }
 const page = (items = [entry], currentPage = 1, totalPages = 1, totalItems = items.length) => ({ items, page: currentPage, totalPages, totalItems, metricas: { totalLancamentos: totalItems, pesoMedioGramas: 12.5, pesoMinimoGramas: 12.5, pesoMaximoGramas: 12.5, pesoPadraoGramas: null, diasAtePesoPadrao: null } })
 const show = (readOnly = false) => render(<MemoryRouter><AnimalEggProductionPanel animalId="animal-1" readOnly={readOnly} /></MemoryRouter>)
+
+it.each([
+  ['active', ['animais'], false],
+  ['active', ['animais', 'producao-animal'], true],
+  ['compatibility', [], true],
+] satisfies [AccountLicense['status'], string[], boolean][])(
+  'respeita o acesso à Ponte de Ovos na licença %s com módulos %j',
+  async (status, modules, visible) => {
+    const license: AccountLicense = { accountId: 'account-1', catalogRevision: 1, revision: 1, status, modules }
+    vi.mocked(httpRequest).mockResolvedValue(page())
+    render(<MemoryRouter><Routes>
+      <Route element={<Outlet context={license} />}>
+        <Route index element={<AnimalEggProductionPanel animalId="animal-1" readOnly />} />
+      </Route>
+    </Routes></MemoryRouter>)
+
+    await screen.findByText('Registro acidental')
+    const link = screen.queryByRole('link', { name: 'Conferir lançamentos na ponte de ovos' })
+    if (visible) expect(link).toHaveAttribute('href', '/producao/ponte-ovos?animalId=animal-1')
+    else expect(link).not.toBeInTheDocument()
+  },
+)
 
 describe('Foto de ficha de campo', () => {
   const createPreview = vi.fn()
