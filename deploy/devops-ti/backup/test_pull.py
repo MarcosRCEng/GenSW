@@ -1,10 +1,13 @@
 import contextlib
 import hashlib
 import io
+import os
 from pathlib import Path
+import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import backup
 import pull
@@ -44,6 +47,55 @@ def verified_receipt(payload):
 
 
 class PullTests(unittest.TestCase):
+    def test_new_windows_object_must_pass_a_second_strict_acl_check(self):
+        regular = SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=0)
+        with tempfile.TemporaryDirectory() as area:
+            path = Path(area).resolve() / "bundle.age"
+            path.touch()
+            with patch.object(Path, "lstat", return_value=regular), \
+                    patch.dict(os.environ, SystemRoot=area, GENSW_BACKUP_NEW_OBJECT="1"), \
+                    patch.object(backup, "command", side_effect=[b"", backup.Rejected("unsafe_windows_backup_acl")]) as acl:
+                with self.assertRaisesRegex(backup.Rejected, "^unsafe_windows_backup_acl$"):
+                    pull.windows_path(path, private=True, newly_created=True)
+                flags = [c.kwargs["env"]["GENSW_BACKUP_NEW_OBJECT"] for c in acl.call_args_list]
+                self.assertEqual(flags, ["1", "0"])
+
+    def test_existing_windows_lock_is_never_treated_as_new(self):
+        with tempfile.TemporaryDirectory() as area, patch.dict("sys.modules", msvcrt=Mock()), \
+                patch.object(pull, "windows_path") as check:
+            root = Path(area)
+            lock = root / ".pull-578.lock"
+            with pull.windows_lock(root):
+                self.assertTrue(lock.is_file())
+            check.side_effect = backup.Rejected("unsafe_windows_backup_acl")
+            with self.assertRaisesRegex(backup.Rejected, "^unsafe_windows_backup_acl$"), pull.windows_lock(root):
+                self.fail("existing lock with an unsafe owner was accepted")
+            self.assertEqual(check.call_args_list, [
+                call(lock, private=True, newly_created=True),
+                call(lock, private=True),
+            ])
+
+    def test_new_windows_set_checks_directory_and_both_files_before_publication(self):
+        def reject_receipt(path, **options):
+            if path.name == "receipt.json":
+                raise backup.Rejected("unsafe_windows_backup_acl")
+            return path
+
+        with tempfile.TemporaryDirectory() as area:
+            root = Path(area)
+            with patch.object(pull, "windows_path", side_effect=reject_receipt) as check:
+                with self.assertRaisesRegex(backup.Rejected, "^unsafe_windows_backup_acl$"):
+                    with pull.temporary_windows_directory(prefix=".incoming-", dir=root) as incoming:
+                        (incoming / "bundle.age").touch()
+                        (incoming / "receipt.json").touch()
+                        pull.publish_windows(incoming, root / BACKUP_ID)
+                self.assertEqual(check.call_args_list, [
+                    call(incoming, directory=True, private=True, newly_created=True),
+                    call(incoming / "bundle.age", private=True, newly_created=True),
+                    call(incoming / "receipt.json", private=True, newly_created=True),
+                ])
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_receive_consumes_only_one_ciphertext_and_checks_final_receipt(self):
         payload = backup.AGE_HEADER + b"\xffopaque ciphertext\n"
         response = verified_receipt(payload)
