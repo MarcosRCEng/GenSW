@@ -35,10 +35,20 @@ if ([System.IO.Directory]::Exists($path)) {
 } else {
     $acl = [System.IO.File]::GetAccessControl($path)
 }
-if ($acl.GetOwner($sid).Value -notin $allowed) { exit 1 }
 foreach ($entry in $acl.GetAccessRules($true, $true, $sid)) {
     if ($entry.AccessControlType -eq 'Allow' -and $entry.IdentityReference.Value -notin $allowed) { exit 1 }
 }
+# S4U can assign the Administrators group as default owner even for a
+# limited task. Change only the owner of objects created by this operation.
+if ($env:GENSW_BACKUP_NEW_OBJECT -eq '1' -and $acl.GetOwner($sid).Value -eq 'S-1-5-32-544') {
+    $acl.SetOwner([System.Security.Principal.WindowsIdentity]::GetCurrent().User)
+    if ([System.IO.Directory]::Exists($path)) {
+        [System.IO.Directory]::SetAccessControl($path, $acl)
+    } else {
+        [System.IO.File]::SetAccessControl($path, $acl)
+    }
+}
+if ($acl.GetOwner($sid).Value -notin $allowed) { exit 1 }
 exit 0
 """
 
@@ -89,7 +99,7 @@ def serve(config_file):
     send_frame(outbound, {"kind": "complete", "receipt": result})
 
 
-def windows_path(value, *, directory=False, private=False):
+def windows_path(value, *, directory=False, private=False, newly_created=False):
     path = Path(value)
     backup.require(path.is_absolute() and path.resolve(strict=True) == path
                    and not {".gensw", "wwwroot"}.intersection(part.lower() for part in path.parts),
@@ -102,7 +112,10 @@ def windows_path(value, *, directory=False, private=False):
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         backup.command([str(shell), "-NoProfile", "-NonInteractive", "-Command", ACL_CHECK],
                        "unsafe_windows_backup_acl", timeout=15,
-                       env={**os.environ, "GENSW_BACKUP_ACL_PATH": str(path)})
+                       env={**os.environ, "GENSW_BACKUP_ACL_PATH": str(path),
+                            "GENSW_BACKUP_NEW_OBJECT": "1" if newly_created else "0"})
+        if newly_created:
+            return windows_path(path, directory=directory, private=True)
     return path
 
 
@@ -111,8 +124,12 @@ def windows_lock(root, name=".pull-578.lock"):
     import msvcrt
 
     lock = root / name
-    if backup.present(lock):
+    try:
+        lock.touch(exist_ok=False)
+    except FileExistsError:
         windows_path(lock, private=True)
+    else:
+        windows_path(lock, private=True, newly_created=True)
     with lock.open("a+b") as stream:
         if stream.tell() == 0:
             stream.write(b"\0")
@@ -126,6 +143,8 @@ def windows_lock(root, name=".pull-578.lock"):
 
 
 def publish_windows(incoming, folder):
+    for name in ("bundle.age", "receipt.json"):
+        windows_path(incoming / name, private=True, newly_created=True)
     move = ctypes.WinDLL("kernel32", use_last_error=True).MoveFileExW
     move.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_ulong]
     move.restype = ctypes.c_int
@@ -140,7 +159,7 @@ def temporary_windows_directory(*, prefix, dir):
     child = dir / f"{prefix}{uuid4().hex}"
     child.mkdir()
     try:
-        yield windows_path(child, directory=True, private=True)
+        yield windows_path(child, directory=True, private=True, newly_created=True)
     finally:
         if child.exists():
             shutil.rmtree(child)
