@@ -36,11 +36,9 @@ sh "$stack" compose "$conf" exec -T db psql -X -v ON_ERROR_STOP=1 \
   -U gensw -d gensw_ensaio_576 < migrations.idempotent.sql
 ```
 
-Em uma base vazia, crie o administrador sintético com a ferramenta existente, depois das migrations. Forneça `InitialAdminBootstrap__Name`, `InitialAdminBootstrap__Username` e `InitialAdminBootstrap__Password` em um arquivo privado temporário. Remova o arquivo após o uso.
+Se o ensaio exigir gestor sintético, confira separadamente o histórico do catálogo central e a presença da migration `20261217234338_PlatformAdministration`. Use o [procedimento de aprovação](platform-approval.md) em terminal administrativo isolado, com identidade e assinaturas próprias do ensaio. A antiga execução sem comando foi desativada. Consulte a [matriz de papéis e o retorno](platform-administration.md) antes da primeira designação.
 
 ```sh
-sh "$stack" compose "$conf" run --rm --no-deps \
-  --env-from-file "$BOOTSTRAP_ENV" --entrypoint dotnet api /app/admin/GenSW.AdminBootstrap.dll
 sh "$stack" stop "$conf"
 ```
 

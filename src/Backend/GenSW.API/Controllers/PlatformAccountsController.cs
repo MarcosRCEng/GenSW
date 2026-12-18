@@ -12,17 +12,19 @@ using Microsoft.EntityFrameworkCore;
 namespace GenSW.API.Controllers;
 
 [ApiController, Route("api/v1/platform/accounts"),
- Authorize(Policy = PlatformAuthentication.ManageAccountsPolicy)]
+ Authorize(Policy = PlatformAuthentication.UserPolicy)]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class PlatformAccountsController(
     CatalogDbContext catalog, CatalogPasswordResets passwordResets, AccountLifecycle lifecycle,
     IConfiguration configuration, ILogger<PlatformAccountsController> logger) : ControllerBase
 {
     [HttpGet("{id:guid}/license")]
+    [Authorize(Policy = PlatformAuthentication.ManageAccountsPolicy)]
     public async Task<IActionResult> GetLicense(Guid id, CancellationToken ct) =>
         ReadLicense(await catalog.Accounts.AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, ct));
 
     [HttpPost("license/lookup")]
+    [Authorize(Policy = PlatformAuthentication.ManageAccountsPolicy)]
     public async Task<IActionResult> FindLicense(FindLicenseRequest request,
         [FromServices] ILookupNormalizer normalizer, CancellationToken ct)
     {
@@ -37,10 +39,15 @@ public sealed class PlatformAccountsController(
     }
 
     [HttpPut("{id:guid}/license/animais")]
+    [Authorize(Policy = PlatformAuthentication.ManageAccountsPolicy,
+        Roles = PlatformAuthentication.LicenseGrantRole + "," + PlatformAuthentication.LicenseRevokeRole)]
     public async Task<IActionResult> SetAnimalsLicense(Guid id, SetAnimalsLicenseRequest request,
         [FromServices] CatalogLicenses licenses, CancellationToken ct)
     {
-        if (!SessionRequest.IsTrustedOrigin(Request, configuration))
+        // Both success and revision conflicts disclose license data. Require read
+        // access plus the specific decision, before looking up the target account.
+        var requiredRole = request.Granted ? PlatformAuthentication.LicenseGrantRole : PlatformAuthentication.LicenseRevokeRole;
+        if (!User.IsInRole(requiredRole) || !SessionRequest.IsTrustedOrigin(Request, configuration))
             return StatusCode(StatusCodes.Status403Forbidden);
         if (!CatalogSessionIdentity.TryReadSubjectAndSession(User, out var operatorId, out _))
             return Unauthorized();
@@ -66,6 +73,7 @@ public sealed class PlatformAccountsController(
     }
 
     [HttpPost("enrollment-invitations")]
+    [Authorize(Roles = PlatformAuthentication.InvitationIssuerRole)]
     public IActionResult IssueEnrollmentInvitation(IssueEnrollmentInvitationRequest request,
         [FromServices] EnrollmentInvitation invitations)
     {
@@ -85,6 +93,7 @@ public sealed class PlatformAccountsController(
     }
 
     [HttpPost("{id:guid}/password-reset")]
+    [Authorize(Roles = PlatformAuthentication.PasswordResetIssuerRole)]
     public async Task<IActionResult> IssuePasswordReset(Guid id, CancellationToken ct)
     {
         if (!SessionRequest.IsTrustedOrigin(Request, configuration))
@@ -97,6 +106,7 @@ public sealed class PlatformAccountsController(
     }
 
     [HttpPost("{id:guid}/deactivate")]
+    [Authorize(Roles = PlatformAuthentication.AccountDeactivatorRole)]
     public async Task<IActionResult> Deactivate(Guid id, CancellationToken ct)
     {
         if (!SessionRequest.IsTrustedOrigin(Request, configuration))

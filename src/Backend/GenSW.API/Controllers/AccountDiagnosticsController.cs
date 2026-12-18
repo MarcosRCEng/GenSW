@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 namespace GenSW.API.Controllers;
 
 [ApiController, Route("api/v1/platform/accounts"),
- Authorize(Policy = PlatformAuthentication.ManageAccountsPolicy)]
+ Authorize(Policy = PlatformAuthentication.UserPolicy, Roles = PlatformAuthentication.DiagnosticsReaderRole)]
 public sealed class AccountDiagnosticsController(CatalogDbContext catalog, IAccountDestinationVerifier verifier) : ControllerBase
 {
     [HttpGet("{id:guid}/diagnostics")]

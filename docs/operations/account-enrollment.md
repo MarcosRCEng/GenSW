@@ -4,7 +4,7 @@ Use o ingresso HTTPS privado e a mesma origem para SPA e `/api/v1`, conforme o [
 
 ## Emitir um convite
 
-1. Com uma sessão da plataforma no papel `PlatformAccountManager`, envie `POST /api/v1/platform/accounts/enrollment-invitations` com `email` e, opcionalmente, `validForMinutes` entre 1 e 1440. A resposta contém `path` e `expiresAtUtc`. Sem duração explícita, o link vale 24 horas.
+1. Com autorização para a rodada e uma sessão da plataforma no papel `PlatformInvitationIssuer`, envie `POST /api/v1/platform/accounts/enrollment-invitations` com `email` e, opcionalmente, `validForMinutes` entre 1 e 1440. A resposta contém `path` e `expiresAtUtc`. Sem duração explícita, o link vale 24 horas.
 2. Anexe o `path` retornado à origem HTTPS privada do GenSW e entregue o link pelo canal privado aprovado. O link contém o convite protegido pela chave do GenSW no fragmento `#convite=`. O token fica fora da URL enviada ao proxy. Guarde o link apenas no canal de entrega.
 3. O convidado abre o link e confere o e-mail preenchido pelo GenSW. Ele informa seu nome, escolhe sua senha e solicita o código. O servidor confere o vínculo entre o convite e o e-mail antes de registrar a inscrição e entregar o código. O código confirma a propriedade da caixa. O login fica disponível após o provisionamento.
 
@@ -52,9 +52,11 @@ Após falha, consulte a fase e a próxima tentativa no catálogo. O trabalhador 
 
 ## Administração de plataforma
 
-- O operador com `PlatformAccountManager` solicita a redefinição em `POST /api/v1/platform/accounts/{id}/password-reset`. A resposta é 202 uniforme. O serviço entrega o código só ao endereço verificado existente no catálogo.
+Consulte a [administração da plataforma](platform-administration.md) antes de atribuir ou retirar papéis. O gestor do piloto com apenas `PlatformAccountManager` pode consultar licenças. A emissão de convites e cada operação de suporte exigem permissões independentes.
+
+- O operador com `PlatformPasswordResetIssuer` solicita a redefinição em `POST /api/v1/platform/accounts/{id}/password-reset`. O serviço só envia o código ao endereço verificado existente no catálogo. A resposta uniforme 202 não confirma a entrega.
 - O destinatário conclui em `POST /api/v1/auth/password-reset/{grantId}/complete` com `code` e `password`. O código aleatório de uso único expira em 15 minutos e uma nova emissão substitui a anterior. A alteração de senha, o consumo e a revogação transacional das sessões usam `CatalogCredentialRevocation.LockAndRevokeSessionsAsync`.
-- A desativação usa `POST /api/v1/platform/accounts/{id}/deactivate` com a mesma permissão de plataforma. Um 202 sinaliza que o acesso já foi bloqueado centralmente e a barreira precisa retomar. Repita a operação após recuperar o destino. O 200 confirma a desativação e o banco e volume permanecem preservados.
+- A desativação da conta ERP exige `PlatformAccountDeactivator` e usa `POST /api/v1/platform/accounts/{id}/deactivate`. Um 202 sinaliza que o acesso já foi bloqueado centralmente e a barreira precisa retomar. Repita a operação após recuperar o destino. O 200 confirma a desativação. O banco, o volume e os papéis de plataforma permanecem preservados.
 
 ## Continuidade
 

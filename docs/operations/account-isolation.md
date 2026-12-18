@@ -1,6 +1,6 @@
 # Isolamento de contas no ERP
 
-A sessão ERP contém o SubjectId central, o ID da sessão, a conta, o vínculo, a revisão e a geração de acesso. A API confere esses valores no catálogo, verifica o destino e fixa o ator local antes de criar o contexto ERP. O JWT de plataforma tem uma audiência diferente e usa exclusivamente os papéis do catálogo. A política de gestão da plataforma protege `GET /api/v1/platform/accounts/{id}/diagnostics`. A rota `/api/v1/ready` mede apenas a prontidão do processo e do catálogo.
+A sessão ERP contém o SubjectId central, o ID da sessão, a conta, o vínculo, a revisão e a geração de acesso. A API confere esses valores no catálogo, verifica o destino e fixa o ator local antes de criar o contexto ERP. O JWT de plataforma tem uma audiência diferente. A cada requisição protegida, a API verifica a sessão e os papéis de plataforma vigentes no catálogo. A consulta `GET /api/v1/platform/accounts/{id}/diagnostics` exige `PlatformDiagnosticsReader`. A rota `/api/v1/ready` mede apenas a prontidão do processo e do catálogo.
 
 ## Preparação de destinos
 
@@ -33,7 +33,7 @@ A configuração da autoinscrição e a operação das reservas estão no [runbo
 | --- | --- |
 | Ativar após confirmação por código e provisionamento | Reserve conta e destino no catálogo como pendentes. Depois de verificar exclusividade, esquema, identidade, volume e ator, prepare o marcador para a geração de publicação e chame `AccountLifecycle.ActivateAsync` com conta, vínculo, revisão e geração. Na reativação, prepare uma geração seguinte e emita sessões novas. |
 | Redefinir credencial central | Na transação que valida e consome o código da redefinição, chame `CatalogCredentialRevocation.LockAndRevokeSessionsAsync` antes de alterar a senha. Conclua o consumo, alteração e revogação juntos. |
-| Desativar e reconciliar | Chame `AccountLifecycle.DeactivateAsync` sob autorização de plataforma. `Pending` mantém novas admissões bloqueadas e permite repetir a mesma operação. `Inactive` confirma o bloqueio central e a barreira no banco e no volume. |
+| Desativar e reconciliar | A API exige `PlatformAccountDeactivator` para chamar `AccountLifecycle.DeactivateAsync`. `Pending` mantém novas admissões bloqueadas e permite repetir a mesma operação. `Inactive` confirma o bloqueio central e a barreira no banco e no volume. |
 | Verificar os dois destinos | Execute `AccountIsolationApiTests` e `AccountJobIsolationTests` com PostgreSQL efêmero. Para validar a UI, use a opção de manifesto de `AccountIsolationApiTests`, credenciais sintéticas e dois perfis com os mesmos IDs de animais e imagens. O script de teste encerra o Kestrel quando recebe o sinal de conclusão. |
 
 O processo de otimização recebe somente o modelo numérico. A integração da #583 deve exercitar a execução em Linux com o isolamento de processo e de rede do solver instalado, além de validar os papéis do PostgreSQL, os bloqueios de volume e a rotatividade dos segredos no host de ensaio. A adoção e o corte da base existente seguem nas #584 e #585.
@@ -42,13 +42,16 @@ O processo de otimização recebe somente o modelo numérico. A integração da 
 
 `GET /api/v1/auth/license` informa a licença efetiva da própria sessão ERP. O status é `compatibility`, `pending`, `active`, `revoked` ou `unavailable`. A resposta também traz os módulos liberados e as revisões do catálogo e da concessão. O módulo piloto usa o ID de navegação `animais`.
 
-| Operação de plataforma | Interface |
-| --- | --- |
-| Localizar conta pelo login exato (e-mail no convite) | `POST /api/v1/platform/accounts/license/lookup` com `{"userName":"piloto@example.test"}`. |
-| Consultar pelo ID da conta | `GET /api/v1/platform/accounts/{id}/license`. |
-| Conceder ou revogar Animais | `PUT /api/v1/platform/accounts/{id}/license/animais` com `{"granted":true,"expectedRevision":1}`. Para revogar, use `false` e a revisão atual. |
+| Operação de plataforma | Papéis exigidos | Interface |
+| --- | --- | --- |
+| Localizar conta pelo login exato | `PlatformAccountManager` | `POST /api/v1/platform/accounts/license/lookup` com `{"userName":"piloto@example.test"}`. |
+| Consultar pelo ID da conta | `PlatformAccountManager` | `GET /api/v1/platform/accounts/{id}/license`. |
+| Conceder Animais | `PlatformAccountManager` e `PlatformLicenseGrant` | `PUT /api/v1/platform/accounts/{id}/license/animais` com `{"granted":true,"expectedRevision":1}`. |
+| Revogar Animais | `PlatformAccountManager` e `PlatformLicenseRevoke` | Mesmo PUT com `{"granted":false,"expectedRevision":2}`. |
 
-Use a sessão de plataforma com a política `ManageAccountsPolicy`. As operações com POST e PUT validam a origem. Uma repetição da última alteração retorna o estado já aplicado. Uma revisão desatualizada em conflito recebe `409 licenca_revisao_desatualizada` com a revisão atual. A gravação da concessão e a trilha `CatalogLicenseAudits` compartilham a transação e o bloqueio da conta. A auditoria identifica conta, operador, revisões, decisão desejada, horário UTC e resultado. A consulta do operador é registrada no log da plataforma.
+O gestor do piloto tem somente consulta. O PUT exige também a permissão específica da decisão. A consulta é necessária porque a resposta inclui a licença mesmo em caso de conflito. Confira as atribuições na [administração da plataforma](platform-administration.md). Os números de revisão são ilustrativos. Use a revisão atual da conta autorizada.
+
+As operações com POST e PUT validam a origem. Uma repetição da última alteração retorna o estado já aplicado. Uma revisão desatualizada em conflito recebe `409 licenca_revisao_desatualizada` com a revisão atual. A gravação da concessão e a trilha `CatalogLicenseAudits` compartilham a transação e o bloqueio da conta. A auditoria identifica conta, operador, revisões, decisão desejada, horário UTC e resultado. A consulta do operador é registrada no log da plataforma.
 
 O servidor verifica a licença depois de resolver a conta e continua aplicando as permissões de cada operação. Animais cobre ficha, identificação, registros, filiação e genealogia, pesagens, posturas, vínculo físico, PNG de Animais e emissão e resolução de QR. Para a lista, o formulário e a ficha, o módulo autoriza apenas a listagem de Espécies, Raças e Variedades, o detalhe de Espécie e a listagem de Propriedades usada na transferência. A administração dessas referências, as fotos de Variedades, Reprodução, Financeiro e os demais módulos seguem bloqueados no piloto. Uma sessão inválida recebe `401`. Uma sessão válida sem licença para a operação recebe `403 licenca_acesso_negado`.
 
