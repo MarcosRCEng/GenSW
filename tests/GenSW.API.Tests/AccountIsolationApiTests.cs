@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using GenSW.Application.Accounts;
 using GenSW.Infrastructure.Accounts;
+using GenSW.Infrastructure.Authentication;
 using GenSW.Infrastructure.Catalog;
 using GenSW.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
@@ -40,7 +41,7 @@ public sealed partial class AccountIsolationApiTests
         using var volumes = new SyntheticVolumes();
         var a = new SyntheticAccount("a", volumes.Root);
         var b = new SyntheticAccount("b", volumes.Root);
-        await ProvisionAsync(server, a, b);
+        await ProvisionAsync(server, a, b, [PlatformAuthentication.DiagnosticsReaderRole]);
 
         var settings = Settings(server, a, b);
         using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
@@ -402,7 +403,7 @@ public sealed partial class AccountIsolationApiTests
     }
 
     private static async Task ProvisionAsync(EphemeralPostgreSql server, SyntheticAccount a, SyntheticAccount b,
-        string? approvedCatalogSql = null, string? approvedErpSql = null)
+        string[] platformRoles, string? approvedCatalogSql = null, string? approvedErpSql = null)
     {
         await using var setup = new NpgsqlConnection(Connection(server, "postgres"));
         await setup.OpenAsync();
@@ -421,15 +422,6 @@ public sealed partial class AccountIsolationApiTests
             GRANT USAGE ON SCHEMA public TO gensw_581_catalog_app;
             GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO gensw_581_catalog_app;
             """);
-        var helpdesk = new IdentityRole<Guid>("ManageAccounts")
-        {
-            Id = Guid.NewGuid(),
-            NormalizedName = "MANAGEACCOUNTS",
-        };
-        // Use the actual platform role name, independent of the local ERP roles.
-        helpdesk.Name = GenSW.Infrastructure.Authentication.PlatformAuthentication.ManageAccountsRole;
-        helpdesk.NormalizedName = helpdesk.Name.ToUpperInvariant();
-        catalog.Roles.Add(helpdesk);
 
         foreach (var account in new[] { a, b })
         {
@@ -508,7 +500,12 @@ public sealed partial class AccountIsolationApiTests
                 ExpectedMigration = migration, VerifiedMigration = migration, Ready = true, Published = true,
             });
             if (account == a)
-                catalog.UserRoles.Add(new IdentityUserRole<Guid> { UserId = user.Id, RoleId = helpdesk.Id });
+                foreach (var name in platformRoles)
+                {
+                    var role = new IdentityRole<Guid>(name) { Id = Guid.NewGuid(), NormalizedName = name.ToUpperInvariant() };
+                    catalog.Roles.Add(role);
+                    catalog.UserRoles.Add(new IdentityUserRole<Guid> { UserId = user.Id, RoleId = role.Id });
+                }
         }
         foreach (var (login, state) in new[]
         {

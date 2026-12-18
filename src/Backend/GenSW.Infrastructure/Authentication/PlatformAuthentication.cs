@@ -15,6 +15,18 @@ public static class PlatformAuthentication
     public const string UserPolicy = "GenSW.Platform.User";
     public const string ManageAccountsRole = "PlatformAccountManager";
     public const string AccessRole = "PlatformOperator";
+    public const string LicenseGrantRole = "PlatformLicenseGrant";
+    public const string LicenseRevokeRole = "PlatformLicenseRevoke";
+    public const string InvitationIssuerRole = "PlatformInvitationIssuer";
+    public const string DiagnosticsReaderRole = "PlatformDiagnosticsReader";
+    public const string PasswordResetIssuerRole = "PlatformPasswordResetIssuer";
+    public const string AccountDeactivatorRole = "PlatformAccountDeactivator";
+
+    public static IReadOnlyList<string> Roles { get; } = Array.AsReadOnly(new[]
+    {
+        ManageAccountsRole, AccessRole, LicenseGrantRole, LicenseRevokeRole, InvitationIssuerRole,
+        DiagnosticsReaderRole, PasswordResetIssuerRole, AccountDeactivatorRole,
+    });
 
     internal static IServiceCollection AddPlatformAuthentication(this IServiceCollection services)
     {
@@ -23,7 +35,8 @@ public static class PlatformAuthentication
         services.AddScoped<IPlatformAuthenticationSessionService, AuthenticationSessionService>();
         services.AddAuthorization(options =>
         {
-            options.AddPolicy(UserPolicy, policy => policy.AddAuthenticationSchemes(Scheme).RequireAuthenticatedUser());
+            options.AddPolicy(UserPolicy, policy => policy.AddAuthenticationSchemes(Scheme)
+                .RequireAuthenticatedUser().RequireRole(Roles));
             options.AddPolicy(ManageAccountsPolicy, policy => policy.AddAuthenticationSchemes(Scheme)
                 .RequireAuthenticatedUser().RequireRole(ManageAccountsRole));
         });

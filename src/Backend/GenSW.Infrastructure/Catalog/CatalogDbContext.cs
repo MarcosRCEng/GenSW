@@ -15,6 +15,7 @@ public sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options)
     public DbSet<CatalogEnrollment> Enrollments => Set<CatalogEnrollment>();
 
     public DbSet<CatalogLicenseAudit> LicenseAudits => Set<CatalogLicenseAudit>();
+    public DbSet<CatalogPlatformAudit> PlatformAudits => Set<CatalogPlatformAudit>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -51,6 +52,16 @@ public sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options)
             // Attribution survives removal of the operator identity from a recovery destination.
             audit.HasIndex(row => row.OperatorId);
             audit.HasIndex(row => new { row.AccountId, row.OccurredAtUtc });
+        });
+
+        builder.Entity<CatalogPlatformAudit>(audit =>
+        {
+            audit.ToTable("CatalogPlatformAudits");
+            audit.Property(row => row.RequestHash).HasMaxLength(64);
+            audit.Property(row => row.Action).HasMaxLength(16);
+            audit.Property(row => row.Result).HasMaxLength(16);
+            audit.HasIndex(row => new { row.RequestId, row.SubjectId }).IsUnique();
+            audit.HasIndex(row => new { row.SubjectId, row.OccurredAtUtc });
         });
 
         builder.Entity<CatalogBinding>(binding =>

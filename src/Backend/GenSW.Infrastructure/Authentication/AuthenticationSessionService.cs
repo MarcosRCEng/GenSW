@@ -273,17 +273,21 @@ internal sealed class AuthenticationSessionService(
 
     private async Task<PlatformUserResult?> GetPlatformUserAsync(Guid subjectId, Guid sessionId, CancellationToken ct)
     {
-        var result = await (from session in catalog.Sessions.AsNoTracking()
-                            join user in catalog.Users.AsNoTracking() on session.SubjectId equals user.Id
-                            where session.Id == sessionId && session.SubjectId == subjectId && user.IsActive &&
-                                session.Audience == CatalogSessionAudience.Platform && session.RevokedAtUtc == null
-                            select new { User = user, session.ExpiresAtUtc }).SingleOrDefaultAsync(ct);
-        if (result is null || result.ExpiresAtUtc <= timeProvider.GetUtcNow())
+        // Read the session and its current roles in one snapshot. An old session must
+        // never inherit a new grant committed together with its revocation.
+        var rows = await (from session in catalog.Sessions.AsNoTracking()
+                          join user in catalog.Users on session.SubjectId equals user.Id
+                          join membership in catalog.UserRoles on user.Id equals membership.UserId
+                          join role in catalog.Roles on membership.RoleId equals role.Id
+                          where session.Id == sessionId && session.SubjectId == subjectId && user.IsActive &&
+                              session.Audience == CatalogSessionAudience.Platform && session.RevokedAtUtc == null
+                          select new { user.UserName, user.DisplayName, session.ExpiresAtUtc, role.Name }).ToListAsync(ct);
+        if (rows.Count == 0 || rows[0].ExpiresAtUtc <= timeProvider.GetUtcNow())
             return null;
 
-        // Role changes are observed when authorizing a bearer, independently of JWT expiry.
-        var roles = await userManager.GetRolesAsync(result.User);
-        return new PlatformUserResult(subjectId, result.User.UserName ?? string.Empty, result.User.DisplayName, roles.ToArray());
+        var roles = PlatformAuthentication.Roles.Intersect(rows.Select(row => row.Name!), StringComparer.Ordinal).ToArray();
+        return roles.Length == 0 ? null :
+            new PlatformUserResult(subjectId, rows[0].UserName ?? string.Empty, rows[0].DisplayName, roles);
     }
 
     private async Task<AuthenticationSessionResult> IssueAsync(CatalogSession session, DateTimeOffset now, CancellationToken ct)
@@ -338,8 +342,7 @@ internal sealed class AuthenticationSessionService(
         _ = userManager.PasswordHasher.VerifyHashedPassword(DummyPasswordUser, DummyPasswordHash, password);
 
     private async Task<bool> HasPlatformAccessAsync(CatalogUser user) =>
-        await userManager.IsInRoleAsync(user, PlatformAuthentication.ManageAccountsRole) ||
-        await userManager.IsInRoleAsync(user, PlatformAuthentication.AccessRole);
+        (await userManager.GetRolesAsync(user)).Any(PlatformAuthentication.Roles.Contains);
 
     private sealed record RefreshLookup(Guid TokenId, Guid SessionId, Guid SubjectId, Guid? AccountId);
 }

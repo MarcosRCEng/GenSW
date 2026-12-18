@@ -421,13 +421,14 @@ public sealed partial class AccountEnrollmentApiTests
             IsActive = true, DisplayName = "Operador sintético", SecurityStamp = Guid.NewGuid().ToString("N"),
         };
         user.PasswordHash = new PasswordHasher<CatalogUser>().HashPassword(user, SyntheticPassword);
-        var role = new IdentityRole<Guid>(PlatformAuthentication.ManageAccountsRole)
-        {
-            Id = Guid.NewGuid(), NormalizedName = PlatformAuthentication.ManageAccountsRole.ToUpperInvariant(),
-        };
         catalog.Users.Add(user);
-        catalog.Roles.Add(role);
-        catalog.UserRoles.Add(new() { UserId = user.Id, RoleId = role.Id });
+        foreach (var name in new[] { PlatformAuthentication.ManageAccountsRole, PlatformAuthentication.LicenseGrantRole,
+                     PlatformAuthentication.LicenseRevokeRole, PlatformAuthentication.InvitationIssuerRole })
+        {
+            var role = new IdentityRole<Guid>(name) { Id = Guid.NewGuid(), NormalizedName = name.ToUpperInvariant() };
+            catalog.Roles.Add(role);
+            catalog.UserRoles.Add(new() { UserId = user.Id, RoleId = role.Id });
+        }
         await catalog.SaveChangesAsync();
         return user.Id;
     }

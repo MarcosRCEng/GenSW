@@ -27,6 +27,8 @@ public sealed partial class AccountIsolationApiTests
         var a = new SyntheticAccount("a", volumes.Root);
         var b = new SyntheticAccount("b", volumes.Root);
         await ProvisionAsync(server, a, b,
+            [PlatformAuthentication.InvitationIssuerRole, PlatformAuthentication.PasswordResetIssuerRole,
+                PlatformAuthentication.AccountDeactivatorRole],
             Environment.GetEnvironmentVariable("GENSW_582_REVIEWED_CATALOG_SQL_SHA256"),
             Environment.GetEnvironmentVariable("GENSW_582_REVIEWED_ERP_SQL_SHA256"));
         await using (var connection = new NpgsqlConnection(Connection(server, b.DbName)))

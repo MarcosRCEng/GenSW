@@ -37,6 +37,7 @@ MIGRATION = re.compile(r"[0-9]{14}_[A-Za-z0-9]+")
 ROLES = {"Runtime": "_rt", "Fence": "_fence", "Migrator": "_owner"}
 VOLUME_MARKER = ".gensw-volume-id"
 PILOT_MIGRATION = "20261207222117_PilotAccountLicense"
+PLATFORM_MIGRATION = "20261217234338_PlatformAdministration"
 COMPATIBILITY, PILOT = 1, 2
 MAX_REVISION = 2**63 - 1
 LICENSE_FIELDS = {"cohort", "catalogRevision", "revision", "animalsGranted"}
@@ -202,6 +203,30 @@ CROSS JOIN LATERAL (
     FROM public."CatalogLicenseAudits" audit WHERE audit."AccountId" = account."Id"
 ) history
 """
+
+
+PLATFORM_AUDIT = """
+SELECT jsonb_build_object('auditCount', count(*), 'auditSha256',
+    encode(sha256(convert_to(COALESCE(jsonb_agg(
+        (to_jsonb(audit) - 'OccurredAtUtc') ||
+        jsonb_build_object('OccurredAtUtc', extract(epoch FROM audit."OccurredAtUtc"))
+        ORDER BY audit."Id"), '[]'::jsonb)::text, 'UTF8')), 'hex'))
+FROM public."CatalogPlatformAudits" audit
+"""
+
+
+def valid_audit(record):
+    return (isinstance(record, dict) and set(record) == {"auditCount", "auditSha256"}
+            and type(record["auditCount"]) is int and record["auditCount"] >= 0
+            and isinstance(record["auditSha256"], str) and HASH.fullmatch(record["auditSha256"]) is not None)
+
+
+def verify_platform_inventory(catalog, version):
+    if PLATFORM_MIGRATION in catalog["migrations"]:
+        require(version == 3 and PILOT_MIGRATION in catalog["migrations"]
+                and valid_audit(catalog.get("platformAudit")), "missing_platform_audit")
+    else:
+        require(version < 3 and "platformAudit" not in catalog, "unexpected_platform_audit")
 
 
 def valid_license(license):
@@ -470,6 +495,11 @@ def capture_point(config, stage, backup_id, window, volumes, secrets, keys):
     accounts = pg.query(pg.catalog, ACCOUNTS)
     catalog["licenses"] = pg.query(pg.catalog, LICENSES) if PILOT_MIGRATION in catalog_migrations else None
     verify_license_inventory(catalog["licenses"], catalog_migrations, accounts)
+    version = 2
+    if PLATFORM_MIGRATION in catalog_migrations:
+        version = 3
+        catalog["platformAudit"] = pg.query(pg.catalog, PLATFORM_AUDIT)
+    verify_platform_inventory(catalog, version)
     roles = pg.query(pg.catalog, MANAGED_ROLES)
     for account in accounts:
         for key in ("accountId", "subjectId", "bindingId", "erpActorId", "databaseId", "volumeId"):
@@ -492,7 +522,7 @@ def capture_point(config, stage, backup_id, window, volumes, secrets, keys):
         valid(PRIVATE_FILE, entry.name, "invalid_key_filename")
         copy_private(entry, stage / "custody" / "key-ring" / entry.name)
     pg.no_writers()
-    return {"formatVersion": 2, "backupId": backup_id, "window": window, "environment": config["environment"],
+    return {"formatVersion": version, "backupId": backup_id, "window": window, "environment": config["environment"],
             "sourceAlias": config["sourceAlias"], "revision": config["revision"], "applicationVersion": config["applicationVersion"],
             "capturedAtUtc": captured, "clusterName": pg.cluster, "serverVersion": server["version"],
             "serverVersionNum": server["versionNum"], "backupRole": pg.role,
@@ -510,7 +540,7 @@ def package(stage, manifest, archive):
 
 
 def verify_inventory(stage, manifest, files):
-    require(type(manifest["formatVersion"]) is int and manifest["formatVersion"] in (1, 2)
+    require(type(manifest["formatVersion"]) is int and manifest["formatVersion"] in (1, 2, 3)
             and type(manifest["serverVersionNum"]) is int
             and manifest["serverVersionNum"] >= 160000 and set(manifest["files"]) == files - {"manifest.json"},
             "manifest_inventory_mismatch")
@@ -520,7 +550,8 @@ def verify_inventory(stage, manifest, files):
     require(manifest["catalog"]["dump"] == "catalog.dump" and "catalog.dump" in files, "missing_catalog_dump")
     require(any(name.startswith("custody/key-ring/") for name in files), "missing_key_ring")
     catalog = manifest["catalog"]
-    if manifest["formatVersion"] == 2:
+    verify_platform_inventory(catalog, manifest["formatVersion"])
+    if manifest["formatVersion"] >= 2:
         require("licenses" in catalog, "missing_license_inventory")
         verify_license_inventory(catalog["licenses"], expected_history(catalog["migrations"]), manifest["accounts"])
     else:

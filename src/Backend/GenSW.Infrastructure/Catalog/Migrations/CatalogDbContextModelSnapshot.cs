@@ -355,6 +355,60 @@ namespace GenSW.Infrastructure.Catalog.Migrations
                         });
                 });
 
+            modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogPlatformAudit", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("AfterRoles")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ApproverId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BeforeRoles")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ExecutorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Result")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid>("SubjectId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequestId", "SubjectId")
+                        .IsUnique();
+
+                    b.HasIndex("SubjectId", "OccurredAtUtc");
+
+                    b.ToTable("CatalogPlatformAudits", (string)null);
+                });
+
             modelBuilder.Entity("GenSW.Infrastructure.Catalog.CatalogRefreshToken", b =>
                 {
                     b.Property<Guid>("Id")

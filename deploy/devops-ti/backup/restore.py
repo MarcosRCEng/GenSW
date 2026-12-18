@@ -2,6 +2,7 @@
 """Restore an authenticated GenSW backup to a dedicated, offline cluster."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,8 +13,9 @@ import subprocess
 import sys
 from uuid import UUID
 
-from backup import (COMPATIBILITY, LICENSES, MAX_REVISION, PILOT, PILOT_MIGRATION, Rejected,
-                    exclusive, license_state, valid_license, verified_bundle, verify_license_inventory)
+from backup import (COMPATIBILITY, LICENSES, MAX_REVISION, PILOT, PILOT_MIGRATION, PLATFORM_AUDIT,
+                    PLATFORM_MIGRATION, Rejected, exclusive, license_state, valid_audit, valid_license,
+                    verified_bundle, verify_license_inventory)
 
 if os.name == "nt":
     from pull import temporary_windows_directory, windows_lock, windows_path
@@ -26,6 +28,17 @@ class RecoveryError(Exception):
 ROLE_SUFFIXES = {"Runtime": "_rt", "Fence": "_fence", "Migrator": "_owner"}
 PENDING, ACTIVE, DEACTIVATING, INACTIVE = range(1, 5)
 AUDIT_ATTRIBUTION_MIGRATION = "20261208223105_RetainLicenseAuditAttribution"
+PLATFORM_ROLES = {"PlatformAccountManager", "PlatformOperator", "PlatformLicenseGrant",
+                  "PlatformLicenseRevoke", "PlatformInvitationIssuer", "PlatformDiagnosticsReader",
+                  "PlatformPasswordResetIssuer", "PlatformAccountDeactivator"}
+EMPTY_AUDIT = {"auditCount": 0, "auditSha256": hashlib.sha256(b"[]").hexdigest()}
+ASSIGNMENTS = """
+SELECT COALESCE(jsonb_agg(jsonb_build_array(ur."UserId", r."Name",
+    u."IsActive" AND r."NormalizedName" = upper(r."Name" COLLATE "C"), a."Id")), '[]'::jsonb)
+FROM public."CatalogUserRoles" ur JOIN public."CatalogUsers" u ON u."Id" = ur."UserId"
+JOIN public."CatalogRoles" r ON r."Id" = ur."RoleId"
+LEFT JOIN public."CatalogAccounts" a ON a."SubjectId" = u."Id"
+"""
 
 
 def require(condition, reason):
@@ -45,7 +58,11 @@ def literal(value):
 
 
 def uuid(value):
-    parsed = UUID(value)
+    require(isinstance(value, str), "invalid manifest identity")
+    try:
+        parsed = UUID(value)
+    except ValueError:
+        raise RecoveryError("invalid manifest identity") from None
     require(parsed.int > 0 and str(parsed) == value, "noncanonical manifest identity")
     return literal(value) + "::uuid"
 
@@ -112,9 +129,9 @@ def release_plan(manifest, approvals, accounts):
             "security review does not match the backup")
     current = approvals["accounts"]
     require(isinstance(current, dict), "invalid reviewed accounts")
-    require(set(current).issubset({account["accountId"] for account in manifest["accounts"]}),
-            "security review contains an unknown account")
-    bindings = {(row["accountId"], row["bindingId"]) for row in manifest["accounts"]}
+    require(set(current).issubset({account["accountId"] for account in accounts}),
+            "security review contains an account outside the recovery scope")
+    bindings = {(row["accountId"], row["bindingId"]) for row in accounts}
     for account_id, review in current.items():
         require((account_id, review["bindingId"]) in bindings, "review binding does not match the account")
         if "license" in review:
@@ -163,6 +180,29 @@ def release_plan(manifest, approvals, accounts):
     return rows
 
 
+def platform_roles(approvals, selected):
+    roles = approvals.get("platformRoles")
+    require("platformSubjects" not in approvals and isinstance(roles, dict) and not (selected and roles),
+            "explicit subject and role review required, empty for single account")
+    for subject, names in roles.items():
+        uuid(subject)
+        require(isinstance(names, list) and names and all(isinstance(name, str) for name in names)
+                and len(names) == len(set(names)) and set(names) <= PLATFORM_ROLES
+                and (not {"PlatformLicenseGrant", "PlatformLicenseRevoke"}.intersection(names)
+                     or "PlatformAccountManager" in names), "invalid platform role review")
+    return {(subject, name) for subject, names in roles.items() for name in names}
+
+
+def check_assignments(assignments, approved, accounts, plans, *, reconciled=False):
+    # A shared legacy identity must pass both reviews independently.
+    erp = {(row["subjectId"], row["accountId"]) for row in accounts if plans[row["bindingId"]][2]}
+    eligible = {(subject, name) for subject, name, active, account in assignments
+                if active is True and (account is None or (subject, account) in erp)}
+    require(approved <= eligible, "review would promote a user or bypass the ERP login review")
+    if reconciled:
+        require(len(assignments) == len(approved), "unreviewed platform assignments remain")
+
+
 def reconcile_licenses(captured, approvals, accounts):
     """Decide rights independently of the published binding's login."""
     kept = {}
@@ -181,7 +221,8 @@ def reconcile_licenses(captured, approvals, accounts):
         if current is not None:
             require(current["cohort"] == archived["cohort"] and current["catalogRevision"] == archived["catalogRevision"]
                     and current["revision"] >= archived["revision"]
-                    and (current["revision"] != archived["revision"] or current == archived),
+                    and (current == archived or (current["revision"] > archived["revision"]
+                                                 and current["cohort"] == PILOT and not current["animalsGranted"])),
                     "current license conflicts with captured cohort, grant or revision")
             kept[account_id] = current
         elif archived["cohort"] == PILOT and archived["animalsGranted"]:
@@ -190,6 +231,105 @@ def reconcile_licenses(captured, approvals, accounts):
         else:
             kept[account_id] = archived
     return kept, None
+
+
+def audit_archive(config, approvals):
+    """Read a private, independently attested suffix. Never import it as database instructions."""
+    review = approvals.get("auditReview")
+    require(isinstance(review, dict) and set(review) in ({"platform", "licenses"},
+            {"platform", "licenses", "archiveSha256"}), "current audit review required")
+    if "archiveSha256" not in review:
+        require("auditArchive" not in config, "audit archive requires independent hash")
+        return {"platform": [], "licenses": {}}
+    raw = private_path(config["auditArchive"]).read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == review["archiveSha256"], "audit archive hash mismatch")
+    archive = json.loads(raw, object_pairs_hook=approval_object)
+    require(isinstance(archive, dict) and set(archive) == {"clusterName", "backupId", "platform", "licenses"}
+            and archive["clusterName"] == approvals["clusterName"] and archive["backupId"] == approvals["backupId"]
+            and isinstance(archive["platform"], list) and isinstance(archive["licenses"], dict),
+            "audit archive does not match the recovery review")
+    return archive
+
+
+def check_continuity(pg, name, archived, current, events, source):
+    require(valid_audit(current) and isinstance(events, list)
+            and current["auditCount"] == archived["auditCount"] + len(events),
+            "missing or incomplete audit history")
+    if not events:
+        require(current["auditSha256"] == archived["auditSha256"], "audit fingerprint differs")
+        return
+    # Use PostgreSQL's exact jsonb ordering and timestamp representation, as in the backup.
+    # The only statement over the later records is a SELECT on the isolated destination.
+    for event in events:
+        require(isinstance(event, dict) and isinstance(event.get("OccurredAtUtc"), str)
+                and event["OccurredAtUtc"].endswith(("Z", "+00:00")), "invalid audit record or missing UTC")
+        uuid(event["Id"])
+    payload = literal(json.dumps(events, allow_nan=False, separators=(",", ":")))
+    check = pg.sql(f"""
+        WITH history(event) AS (
+            {source}
+            UNION ALL SELECT value FROM jsonb_array_elements({payload}::jsonb)
+        )
+        SELECT count(*) = count(DISTINCT (event->>'Id')::uuid)
+           AND count(*) = {current["auditCount"]}
+           AND encode(sha256(convert_to(jsonb_agg(
+               (event - 'OccurredAtUtc') || jsonb_build_object('OccurredAtUtc',
+                   extract(epoch FROM (event->>'OccurredAtUtc')::timestamptz))
+               ORDER BY (event->>'Id')::uuid)::text, 'UTF8')), 'hex') = {literal(current["auditSha256"])}
+        FROM history;
+    """, name)
+    require(check == "t", "audit archive and captured events differ from independent history")
+
+
+def check_platform_events(events, roles):
+    for event in events:
+        for field in ("ApproverId", "ExecutorId", "SubjectId", "RequestId"):
+            uuid(event[field])
+        require(event["Result"] in ("Applied", "Rejected", "Unchanged")
+                and event["Action"] in ("initial", "set", "replace", "recover")
+                and isinstance(event["AfterRoles"], str) and isinstance(event["BeforeRoles"], str)
+                and re.fullmatch("[A-F0-9]{64}", event["RequestHash"]),
+                "unexpected platform decision")
+        if event["Result"] == "Applied":
+            retained = {role for subject, role in roles if subject == event["SubjectId"]}
+            require(retained <= set(event["AfterRoles"].split(",")), "platform role revoked after capture")
+
+
+def check_license_events(events, account_id, captured, current):
+    revision, granted = captured["revision"], captured["animalsGranted"]
+    for event in sorted(events, key=lambda row: row["Revision"]):
+        uuid(event["OperatorId"])
+        require(all(type(event[key]) is int for key in ("CatalogRevision", "ExpectedRevision", "Revision", "Result"))
+                and type(event["AnimalsRequested"]) is bool
+                and event["AccountId"] == account_id and event["CatalogRevision"] == captured["catalogRevision"]
+                and event["Result"] in (1, 2, 3, 4), "unexpected license decision")
+        if event["Result"] == 1:
+            require(captured["cohort"] == PILOT and event["ExpectedRevision"] == revision
+                    and event["Revision"] == revision + 1 and event["AnimalsRequested"] != granted,
+                    "discontinuous license revision history")
+            revision, granted = revision + 1, not granted
+    if revision != captured["revision"]:
+        require(current is not None and current["revision"] == revision and not granted
+                and not current["animalsGranted"], "later license changes require a verified revocation")
+    elif current is not None:
+        require(current["revision"] == revision, "license revision has no matching audit")
+
+
+def review_audits(pg, name, approvals, archive, roles, catalog, captured, retained):
+    review = approvals["auditReview"]
+    require(isinstance(review["licenses"], dict) and set(review["licenses"]) == set(retained)
+            and set(archive["licenses"]) <= set(retained), "audit scope differs from retained accounts")
+    source = 'SELECT to_jsonb(a) FROM public."CatalogPlatformAudits" a' if "platformAudit" in catalog else (
+        "SELECT NULL::jsonb WHERE false")
+    check_continuity(pg, name, catalog.get("platformAudit", EMPTY_AUDIT), review["platform"],
+                     archive["platform"], source)
+    check_platform_events(archive["platform"], roles)
+    for account_id in retained:
+        events = archive["licenses"].get(account_id, [])
+        source = f'SELECT to_jsonb(a) FROM public."CatalogLicenseAudits" a WHERE "AccountId" = {uuid(account_id)}'
+        check_continuity(pg, name, captured[account_id], review["licenses"][account_id], events, source)
+        check_license_events(events, account_id, captured[account_id],
+                             approvals["accounts"].get(account_id, {}).get("license"))
 
 
 def restrict_legacy_release(plans, accounts, approved_legacy):
@@ -394,7 +534,7 @@ def restore_account(pg, config, root, account, plan, volumes, secrets):
         restore_database_acl(pg, name, database)
 
 
-def reconcile_catalog(pg, config, approvals, accounts, plans, selected, licenses, migrations):
+def reconcile_catalog(pg, config, roles, accounts, plans, selected, licenses, migrations):
     catalog = config["catalogDatabase"]
     statements = ["BEGIN;", 'UPDATE public."CatalogSessions" SET "RevokedAtUtc" = clock_timestamp() '
                   'WHERE "RevokedAtUtc" IS NULL;',
@@ -403,9 +543,7 @@ def reconcile_catalog(pg, config, approvals, accounts, plans, selected, licenses
                   'UPDATE public."CatalogEnrollments" SET "PasswordHash" = NULL, "CodeDigest" = NULL '
                   'WHERE "AccountId" IS NULL;',
                   'UPDATE public."CatalogEnrollments" SET "RetryAtUtc" = NULL WHERE "RetryAtUtc" IS NOT NULL;']
-    require(isinstance(approvals["platformSubjects"], list), "invalid platform recovery review")
-    platform_subjects = set(approvals["platformSubjects"]) if not selected else set()
-    approved_subjects = platform_subjects.copy()
+    approved_subjects = {subject for subject, _ in roles}
     accounts_seen = set()
     # Apply each account state once, from its published or resumable binding when present.
     for account in sorted(accounts, key=lambda row: not (row["published"] or plans[row["bindingId"]][3])):
@@ -428,9 +566,11 @@ def reconcile_catalog(pg, config, approvals, accounts, plans, selected, licenses
     condition = f' WHERE "Id" NOT IN ({retained})' if retained else ""
     statements.append('UPDATE public."CatalogUsers" SET "IsActive" = false, "PasswordHash" = NULL, '
                       f'"SecurityStamp" = NULL{condition};')
-    platform = ", ".join(uuid(subject) for subject in sorted(platform_subjects))
-    platform_condition = f' WHERE "UserId" NOT IN ({platform})' if platform else ""
-    statements.append(f'DELETE FROM public."CatalogUserRoles"{platform_condition};')
+    # Remove unapproved pairs even when another role or an ERP login survives for the same subject.
+    keep = ", ".join(f"({uuid(subject)}, {literal(role)})" for subject, role in sorted(roles))
+    condition = (f' WHERE NOT EXISTS (SELECT FROM public."CatalogRoles" r WHERE r."Id" = ur."RoleId" '
+                 f'AND (ur."UserId", r."Name") IN ({keep}))') if keep else ""
+    statements.append(f'DELETE FROM public."CatalogUserRoles" ur{condition};')
     if licenses is not None:
         for account_id, license in licenses.items():
             grant = str(license["animalsGranted"]).lower()
@@ -440,6 +580,8 @@ def reconcile_catalog(pg, config, approvals, accounts, plans, selected, licenses
         selected_account = uuid(accounts[0]["accountId"])
         selected_binding = uuid(selected)
         selected_subject = uuid(accounts[0]["subjectId"])
+        if PLATFORM_MIGRATION in migrations:
+            statements.append('DELETE FROM public."CatalogPlatformAudits";')
         if licenses is not None:
             statements.append(f'DELETE FROM public."CatalogLicenseAudits" WHERE "AccountId" <> {selected_account};')
             # Older licensed dumps still reference the login record from the immutable audit.
@@ -494,8 +636,10 @@ def restore(args):
             require(not args.binding or len(accounts) == 1, "binding absent from the verified backup")
             require(len({row["bindingId"] for row in accounts}) == len(accounts), "duplicate binding in the backup")
             plans = release_plan(manifest, approvals, accounts)
+            roles = platform_roles(approvals, args.binding)
+            archive = audit_archive(config, approvals)
             catalog = manifest["catalog"]
-            if manifest["formatVersion"] == 2 or PILOT_MIGRATION not in catalog["migrations"]:
+            if manifest["formatVersion"] >= 2 or PILOT_MIGRATION not in catalog["migrations"]:
                 reconcile_licenses(catalog.get("licenses"), approvals, accounts)
             verify_target(pg, config, manifest, accounts)
             name = config["catalogDatabase"]
@@ -508,22 +652,37 @@ def restore(args):
             verify_catalog_pairs(pg, name, all_accounts)
             captured = json.loads(pg.sql(LICENSES, name)) if PILOT_MIGRATION in catalog["migrations"] else None
             verify_license_inventory(captured, catalog["migrations"], all_accounts)
-            if manifest["formatVersion"] == 2:
+            if manifest["formatVersion"] >= 2:
                 require(catalog["licenses"] == captured, "restored license or audit differs from the manifest")
+            if PLATFORM_MIGRATION in catalog["migrations"]:
+                require(json.loads(pg.sql(PLATFORM_AUDIT, name)) == catalog["platformAudit"],
+                        "restored platform audit differs from the manifest")
             licenses, approved_legacy = reconcile_licenses(captured, approvals, accounts)
             plans = restrict_legacy_release(plans, accounts, approved_legacy)
+            retained_accounts = set(captured or {})
+            if args.binding:
+                retained_accounts.intersection_update([accounts[0]["accountId"]])
+            check_assignments(json.loads(pg.sql(ASSIGNMENTS, name)), roles, accounts, plans)
+            review_audits(pg, name, approvals, archive, roles, catalog, captured, retained_accounts)
             for key in (root / "custody/key-ring").iterdir():
                 copy_private(key, key_ring / key.name)
             for account in accounts:
                 restore_account(pg, config, root, account, plans[account["bindingId"]], volumes, secrets)
-            reconcile_catalog(pg, config, approvals, accounts, plans, args.binding, licenses, catalog["migrations"])
+            reconcile_catalog(pg, config, roles, accounts, plans, args.binding, licenses, catalog["migrations"])
             target_migrations = catalog["migrations"]
             if args.binding and captured is not None and AUDIT_ATTRIBUTION_MIGRATION not in target_migrations:
                 target_migrations = [*target_migrations, AUDIT_ATTRIBUTION_MIGRATION]
             require(history(pg, name) == target_migrations, "reconciled catalog migration history differs")
             verify_catalog_pairs(pg, name, accounts)
+            check_assignments(json.loads(pg.sql(ASSIGNMENTS, name)), roles, accounts, plans, reconciled=True)
+            if args.binding:
+                require(pg.sql('SELECT NOT EXISTS (SELECT FROM public."CatalogInitialOperator");', name) == "t",
+                        "single-account restore retained an initial operator marker")
+            if PLATFORM_MIGRATION in catalog["migrations"]:
+                expected_audit = EMPTY_AUDIT if args.binding else catalog["platformAudit"]
+                require(json.loads(pg.sql(PLATFORM_AUDIT, name)) == expected_audit,
+                        "reconciled platform audit differs from the recovery plan")
             if captured is not None:
-                retained_accounts = {row["accountId"] for row in accounts} if args.binding else captured.keys()
                 expected = {account_id: {**captured[account_id], **licenses[account_id]}
                             for account_id in retained_accounts}
                 require(json.loads(pg.sql(LICENSES, name)) == expected,
